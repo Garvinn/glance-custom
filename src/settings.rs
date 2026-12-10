@@ -998,6 +998,9 @@ pub struct Settings {
     /// `station::apps::always_named`).
     #[serde(default)]
     pub apps_named: bool,
+    /// The desktop's icons, in groups, each group a lane of the workbench of its own (see `station::desktop`).
+    #[serde(default)]
+    pub icon_groups: Vec<crate::station::desktop::Group>,
     /// The notes' folder, where another than `Documents\Glance 便签` was chosen (see `notes`).
     #[serde(default)]
     pub notes_folder: Option<PathBuf>,
@@ -1275,6 +1278,7 @@ impl Default for Settings {
             storage_folders: Vec::new(),
             apps: Vec::new(),
             apps_named: false,
+            icon_groups: Vec::new(),
             notes_folder: None,
             notes_view: NotesView::Deck,
             notes_source: false,

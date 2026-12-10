@@ -415,7 +415,7 @@ impl Default for ProcessPrefs {
 }
 
 /// The workbench's modules, in default order (each on until chosen otherwise).
-pub const WORKBENCH: [&str; 7] = ["search", "time", "station", "notes", "calendar", "todo", "apps"];
+pub const WORKBENCH: [&str; 8] = ["search", "time", "station", "notes", "calendar", "todo", "apps", "icons:1"];
 
 /// The AI component's modules, in default order: what all its sources spent today, then each source's lane (Claude
 /// Code's, Codex's: ChatGPT's, Qwen Code's), then each provider's whose account is read by the user's key.
@@ -531,7 +531,7 @@ pub fn module_on_in(stored: &serde_json::Value, list: &str, id: &str) -> bool {
     let entry = stored[list].as_array().and_then(|modules| modules.iter().find(|entry| entry["id"] == id));
     match entry {
         Some(entry) => entry["on"] == true,
-        None => list == "workbench" && WORKBENCH.contains(&id),
+        None => list == "workbench" && (WORKBENCH.contains(&id) || crate::station::desktop::number_of_lane(id).is_some()),
     }
 }
 
@@ -616,7 +616,15 @@ impl Prefs {
         prefs.processes.count = prefs.processes.count.clamp(1, 30);
         prefs.music.ground = music_ground(stored);
         fit(&mut prefs.modules, known, |id| !DEFAULT_OFF.contains(&id));
-        fit(&mut prefs.workbench, &WORKBENCH.map(String::from), |_| true);
+        // (The workbench's: its own lanes, and one for each group of icons, made or still kept in the view's lanes.)
+        let mut workbench: Vec<String> = WORKBENCH.map(String::from).to_vec();
+        let kept = stored["workbench"].as_array().into_iter().flatten().filter_map(|entry| entry["id"].as_str().map(str::to_string));
+        for id in kept.chain(crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id))) {
+            if crate::station::desktop::number_of_lane(&id).is_some() && !workbench.contains(&id) {
+                workbench.push(id);
+            }
+        }
+        fit(&mut prefs.workbench, &workbench, |_| true);
         fit(&mut prefs.ai, &AI.map(String::from), |_| false);
         prefs.carry_over();
         prefs
@@ -778,10 +786,10 @@ mod tests {
         let stored = serde_json::json!({ "modules": [{ "id": "cpu", "on": true }, { "id": "lyrics", "on": true }, { "id": "time", "on": false }] });
         let mut prefs = super::Prefs::resolve(&stored, &known);
         let on = |prefs: &super::Prefs| prefs.modules.iter().filter(|module| module.on).map(|module| module.id.clone()).collect::<Vec<_>>();
-        // The readings without what plays, the workbench its search, time, station, notes, calendar, to-dos and quick
-        // launch, on, on their own.
+        // The readings without what plays, the workbench its search, time, station, notes, calendar, to-dos, quick
+        // launch and the desktop, on, on their own.
         assert_eq!(on(&prefs.clone().holding(Monitor)), ["cpu", "memory"]);
-        assert_eq!(on(&prefs.clone().holding(Workbench)), ["search", "time", "station", "notes", "calendar", "todo", "apps"]);
+        assert_eq!(on(&prefs.clone().holding(Workbench)), ["search", "time", "station", "notes", "calendar", "todo", "apps", "icons:1"]);
         // Its items its own: the workbench's time switched, the readings' as it was.
         super::set_item_in(&mut prefs.workbench, "time", "lyrics", true);
         assert!(prefs.clone().holding(Workbench).shows("time", "lyrics"));

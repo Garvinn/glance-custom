@@ -1508,6 +1508,13 @@ impl Controller {
                         }
                     } else if widgets.full().is_some() {
                         widgets.leave_full();
+                    } else if crate::station::desktop::drag_moving() {
+                        // An icon of a group's held and dragged: let go where it was, nothing put.
+                        crate::station::desktop::drag_cancel();
+                        for panel in panels.iter_mut() {
+                            crate::ui::window::let_go_of_capture(panel.window.hwnd);
+                            panel.next_frame = now;
+                        }
                     } else if panels.iter().any(Panel::dragging_app) {
                         for panel in panels.iter_mut().filter(|panel| panel.dragging_app()) {
                             panel.apps.cancel();
@@ -1699,6 +1706,20 @@ impl Controller {
                     }
                 }
                 crate::ui::window::CAPTURE_LOST if owner.is_some_and(|at| panels[at].note_press.is_some()) => panels[owner.unwrap()].note_press = None,
+                // An icon of a group's pressed and moved: put elsewhere among them as it is let go, over another.
+                WM_MOUSEMOVE if owner.is_some_and(|_| crate::station::desktop::dragging()) => {
+                    let panel = &mut panels[owner.unwrap()];
+                    panel.icon_held_at(lparam_point(msg.lParam));
+                    panel.hover_at(lparam_point(msg.lParam));
+                }
+                WM_LBUTTONUP | crate::ui::window::CAPTURE_LOST if owner.is_some_and(|_| crate::station::desktop::dragging()) => {
+                    let panel = &mut panels[owner.unwrap()];
+                    crate::ui::window::let_go_of_capture(panel.window.hwnd);
+                    panel.icon_held_at(lparam_point(msg.lParam));
+                    let over = panel.hit_at(lparam_point(msg.lParam));
+                    crate::station::desktop::drag_let_go(msg.message == WM_LBUTTONUP, over).act();
+                    panel.next_frame = now;
+                }
                 // A thing kept at hand pressed and moved: put elsewhere among them as it is let go, over another.
                 WM_MOUSEMOVE if owner.is_some_and(|at| panels[at].apps.pressed()) => {
                     let panel = &mut panels[owner.unwrap()];
@@ -1882,6 +1903,11 @@ impl Controller {
                         }
                         Some(Hit::App(at)) => {
                             menu = cursor_position().and_then(|point| crate::station::app_menu(at, point, true, look)).map(|(open, choices, app)| (open, MenuFor::App(app, choices)));
+                            keep_menu_above(&menu, &mut overlay);
+                        }
+                        // An icon of a group's: opened, or taken out of its group.
+                        Some(Hit::Icon(group, number)) => {
+                            menu = cursor_position().and_then(|point| crate::station::desktop::icon_menu(group, number, point, true, look)).map(|(open, choices, group, target)| (open, MenuFor::Icon(group, target, choices)));
                             keep_menu_above(&menu, &mut overlay);
                         }
                         Some(Hit::Recent(file)) => {
@@ -2319,6 +2345,8 @@ enum MenuFor {
     Recent(crate::station::recent::Entry, Vec<crate::station::RecentChoice>),
     /// A thing kept at hand, as its menu was opened on it, and what each row does (see `station::app_menu`).
     App(crate::station::apps::App, Vec<crate::station::AppChoice>),
+    /// An icon of a group's (by its group and what opens it), and what each row does (see `station::desktop::icon_menu`).
+    Icon(u32, String, Vec<crate::station::desktop::IconChoice>),
     /// A note stuck on the desktop, by its name, and what each row does (see `Widgets::note_menu`).
     Note(String, Vec<crate::ui::note::Choice>),
     /// Things on a station's lane chosen together, and what each row does (see `station::many_menu`).
@@ -2640,6 +2668,21 @@ impl Controller {
                     name(crate::ui::naming::Naming::app(app, shown), panels, widgets);
                 }
                 Some(choice) => crate::station::app_chose(app, *choice),
+                None => {}
+            },
+            // An icon of a group's: opened, or taken out of the group it was in.
+            MenuFor::Icon(group, target, choices) => match choice.and_then(|row| choices.get(row)) {
+                Some(crate::station::desktop::IconChoice::Open) => crate::station::run::ask(crate::station::run::Ask::Launch(target)),
+                Some(crate::station::desktop::IconChoice::Remove) => crate::station::desktop::remove(group, target),
+                // (Its own thread: Windows' chooser is a window of its own, in a COM apartment.)
+                Some(crate::station::desktop::IconChoice::Folder) => {
+                    let _ = target;
+                    std::thread::spawn(move || {
+                        #[cfg(windows)]
+                        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+                        crate::station::desktop::add(group, crate::station::desktop::icons_of(crate::station::desktop::choose_folders()));
+                    });
+                }
                 None => {}
             },
             MenuFor::Note(name, choices) => match choice.and_then(|row| choices.get(row)) {
@@ -4465,6 +4508,13 @@ impl<'a> Panel<'a> {
             }
             return;
         }
+        // On an icon of a group's: moved among them, or opened (see `station::desktop::drag_press`).
+        if let (Some(Hit::Icon(group, number)), Some(from)) = (self.hit_at(client), cursor_position()) {
+            if crate::station::desktop::drag_press(group, number, from) {
+                unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.window.hwnd) };
+            }
+            return;
+        }
         // On a thing kept at hand: moved among them, or opened (see `station::apps::Moving`).
         if let (Some(Hit::App(number)), Some(from)) = (self.hit_at(client), cursor_position()) {
             if self.apps.press(number, from) {
@@ -5999,6 +6049,17 @@ impl<'a> Panel<'a> {
         // after them among it.)
         let slot = self.hits_at(client).find_map(|hit| if let Hit::AppSlot(slot) = hit { Some(slot) } else { None });
         if self.apps.follow(now, (client.x as f32 / px - self.corner.0, client.y as f32 / px - self.corner.1), slot) {
+            self.next_frame = Instant::now();
+        }
+    }
+
+    /// An icon of a group's pressed, the pointer at `client` (physical px in the window): moved far enough, where it has
+    /// it, and the place among them it would go (the one it is over), drawn so as soon as can be.
+    fn icon_held_at(&mut self, client: POINT) {
+        let Some(now) = cursor_position() else { return };
+        let px = self.placement.as_ref().map_or(1.0, |placement| placement.px);
+        let over = self.hits_at(client).find_map(|hit| if let Hit::IconSlot(group, slot) = hit { Some((group, slot)) } else { None });
+        if crate::station::desktop::drag_follow(now, (client.x as f32 / px - self.corner.0, client.y as f32 / px - self.corner.1), over) {
             self.next_frame = Instant::now();
         }
     }

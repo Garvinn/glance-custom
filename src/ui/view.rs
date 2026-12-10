@@ -374,6 +374,16 @@ pub enum Hit {
     AppSlot(u16),
     AddApp,
     AppsArea,
+    /// An icon in a group of the workbench's icons (of the group numbered `0`, see `station::desktop`), by its number
+    /// (see `station::desktop::number_of`): a press opens it, as a press on the desktop opens it, dragged it is put
+    /// among the group's.
+    Icon(u32, u64),
+    /// The place in that group where more icons are added.
+    AddIcons(u32),
+    /// The room a group of icons takes, where a thing dragged over it may be dropped to join it.
+    IconsArea(u32),
+    /// While one of a group's icons is held and dragged: the place among them the pointer is at (where it would go).
+    IconSlot(u32, u16),
     /// A note, by its place among them (see `notes::shown`): opened beside; a new note; the menu of how they show.
     Note(u64),
     /// A note's words where they are written in where they show (a note stuck on the desktop's, by its number: see
@@ -432,7 +442,7 @@ impl Hit {
     /// Whether a press on it does something of its own (and so moves nothing): the process list and the threads'
     /// cells only scroll and show, under the wheel and the pointer.
     pub fn takes_press(self) -> bool {
-        !matches!(self, Hit::List(..) | Hit::Thread(_) | Hit::Port(_) | Hit::Station | Hit::AppsArea | Hit::FoldersArea | Hit::Shortened | Hit::Pictured | Hit::AppSlot(_) | Hit::Todo(TodoHit::Row(..)) | Hit::AiSlot(_) | Hit::AiPages(..) | Hit::Choice(..) | Hit::PcNamed)
+        !matches!(self, Hit::List(..) | Hit::Thread(_) | Hit::Port(_) | Hit::Station | Hit::AppsArea | Hit::IconsArea(_) | Hit::IconSlot(..) | Hit::FoldersArea | Hit::Shortened | Hit::Pictured | Hit::AppSlot(_) | Hit::Todo(TodoHit::Row(..)) | Hit::AiSlot(_) | Hit::AiPages(..) | Hit::Choice(..) | Hit::PcNamed)
     }
 
     /// Whether it is lit as the pointer is over it, in a panel and in a widget alike: all but a list's rows and its bar,
@@ -560,6 +570,8 @@ pub enum List {
     Copies,
     Recent,
     Apps,
+    /// The icons a group holds, in the room its lane gives them (see `Block::Icons`): each group scrolled by itself.
+    Icons(u32),
     Notes,
     /// What the things of the station's page shown are sorted by (their row, turned across by the wheel).
     Choices,
@@ -575,8 +587,44 @@ pub enum List {
     DayCard,
 }
 
-/// How many lists there are.
-const LISTS: usize = List::DayCard as usize + 1;
+/// How many lists there are (a group of icons has its own, after these: see `List::slot`).
+const LISTS: usize = List::DayCard.number() + 1;
+
+/// How many groups of icons have a scroll of their own (a group numbered past them shares one, see `List::slot`).
+const ICON_SCROLLS: usize = 16;
+
+impl List {
+    /// Its place among the lists as the scrolls keep them: a group of icons its own, past the rest (see `ICON_SCROLLS`).
+    fn slot(self) -> usize {
+        match self {
+            List::Icons(group) => LISTS + group as usize % ICON_SCROLLS,
+            _ => self.number(),
+        }
+    }
+
+    /// Its place among the lists told of, a group of icons with the icons' own: its place in the order they are declared
+    /// (see `slot`).
+    const fn number(self) -> usize {
+        match self {
+            List::Processes => 0,
+            List::Ports => 1,
+            List::Shelf => 2,
+            List::Copies => 3,
+            List::Recent => 4,
+            List::Apps => 5,
+            List::Icons(_) => 6,
+            List::Notes => 7,
+            List::Choices => 8,
+            List::Words => 9,
+            List::AiSources => 10,
+            List::Events => 11,
+            List::DayCard => 12,
+        }
+    }
+}
+
+/// How many lists have a scroll (see `List::slot`).
+const SCROLLS: usize = LISTS + ICON_SCROLLS;
 
 /// Which of its pages the station's lane shows: what is on it, what was copied lately, or the files come lately, each
 /// those its filter takes.
@@ -680,10 +728,10 @@ impl Tab {
 /// How far each list is scrolled (DIPs), and how far it is going (each frame a little nearer: see `ease`).
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Scrolls {
-    at: [f32; LISTS],
-    to: [f32; LISTS],
+    at: [f32; SCROLLS],
+    to: [f32; SCROLLS],
     /// Where each list turned by pages is turned to, before it comes to a page (see `turn_pages`).
-    turning: [f32; LISTS],
+    turning: [f32; SCROLLS],
     /// What each shows (see `lists_show`), as it was scrolled for it.
     shows: [u32; LISTS],
     /// The part of a notch the wheel turned the sound by, kept toward the next (see `playing::wheel_sound`).
@@ -693,19 +741,19 @@ pub struct Scrolls {
 impl Scrolls {
     /// How far `list` is scrolled.
     pub fn at(&self, list: List) -> f32 {
-        self.at[list as usize]
+        self.at[list.slot()]
     }
 
     /// `list` to be scrolled `by` more (DIPs), within `most`.
     pub fn turn(&mut self, list: List, by: f32, most: f32) {
-        let to = &mut self.to[list as usize];
+        let to = &mut self.to[list.slot()];
         *to = (*to + by).clamp(0.0, most);
     }
 
     /// `list`, turned through by pages `page` long, to be turned `by` more (DIPs), within `most`: to the page nearest
     /// where that comes to (half a page turned by a touchpad goes on to the next; turned less, it goes back).
     pub fn turn_pages(&mut self, list: List, by: f32, page: f32, most: f32) {
-        let (to, turning) = (&mut self.to[list as usize], &mut self.turning[list as usize]);
+        let (to, turning) = (&mut self.to[list.slot()], &mut self.turning[list.slot()]);
         if (*turning - *to).abs() > page / 2.0 {
             *turning = *to;
         }
@@ -716,7 +764,7 @@ impl Scrolls {
     /// `list`, turned round through pages `page` long (past the last, on to the first, and before the first, back to
     /// the last: see `fold`), to be turned `by` more (DIPs): to the page nearest where that comes to, as `turn_pages`.
     pub fn turn_round(&mut self, list: List, by: f32, page: f32) {
-        let (to, turning) = (&mut self.to[list as usize], &mut self.turning[list as usize]);
+        let (to, turning) = (&mut self.to[list.slot()], &mut self.turning[list.slot()]);
         if (*turning - *to).abs() > page / 2.0 {
             *turning = *to;
         }
@@ -728,7 +776,7 @@ impl Scrolls {
     /// it is going and where it is turned to, moved back or on together by whole turns, so that where it is going is
     /// within the first. (Drawn the same: a page comes again a turn on.)
     pub fn fold(&mut self, list: List, round: f32) {
-        let list = list as usize;
+        let list = list.slot();
         let by = (self.to[list] / round).floor() * round;
         if by != 0.0 {
             self.at[list] -= by;
@@ -739,33 +787,33 @@ impl Scrolls {
 
     /// How far `list` is going (see `at`: how far it is now, on its way there).
     pub fn to(&self, list: List) -> f32 {
-        self.to[list as usize]
+        self.to[list.slot()]
     }
 
     /// `list`, turned through by pages, turned to `at` (DIPs, within `most`): sliding there.
     pub fn to_page(&mut self, list: List, at: f32, most: f32) {
         let at = at.clamp(0.0, most);
-        (self.to[list as usize], self.turning[list as usize]) = (at, at);
+        (self.to[list.slot()], self.turning[list.slot()]) = (at, at);
     }
 
     /// `list` at `at` (DIPs) at once: where what scrolled it last left it (a note's words, where the box they were
     /// written in left them).
     pub fn set(&mut self, list: List, at: f32) {
-        let (at, list) = (at.max(0.0), list as usize);
+        let (at, list) = (at.max(0.0), list.slot());
         (self.at[list], self.to[list], self.turning[list]) = (at, at, at);
     }
 
     /// `list` held at `at` (DIPs, within `most`) by a hand, its pages swiped or its bar's thumb dragged: there at once.
     pub fn hold(&mut self, list: List, at: f32, most: f32) {
         let at = at.clamp(0.0, most);
-        let list = list as usize;
+        let list = list.slot();
         (self.at[list], self.to[list], self.turning[list]) = (at, at, at);
     }
 
     /// `list`, turned through by pages `page` long, let go by a hand swiping it: on to the page nearest where it is,
     /// or flicked (`lean`: forward above 0, back below), the next page that way.
     pub fn let_go_pages(&mut self, list: List, lean: f32, page: f32, most: f32) {
-        let pages = self.at[list as usize] / page;
+        let pages = self.at[list.slot()] / page;
         let to = if lean > 0.0 {
             pages.floor() + 1.0
         } else if lean < 0.0 {
@@ -774,7 +822,7 @@ impl Scrolls {
             pages.round()
         };
         let to = (to * page).clamp(0.0, most);
-        (self.to[list as usize], self.turning[list as usize]) = (to, to);
+        (self.to[list.slot()], self.turning[list.slot()]) = (to, to);
     }
 
     /// Each list `dt` seconds nearer where it is going (`ease`: the seconds it takes to come most of the way);
@@ -805,7 +853,7 @@ impl Scrolls {
     }
 
     /// As each is scrolled, for what is drawn to tell one drawing from another.
-    pub fn bits(&self) -> [u32; LISTS] {
+    pub fn bits(&self) -> [u32; SCROLLS] {
         self.at.map(f32::to_bits)
     }
 }
@@ -818,17 +866,17 @@ pub fn lists_show(tab: Tab) -> [u32; LISTS] {
     let mut shows = [0; LISTS];
     let shown = crate::station::run::shown();
     let tab = tab.there(&shown);
-    shows[List::Shelf as usize] = {
+    shows[List::Shelf.number()] = {
         let filter = if matches!(tab, Tab::Shelf(_)) { tab.filter_number() } else { 0 };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (shown.view as u32, filter).hash(&mut hasher);
         hasher.finish() as u32
     };
-    shows[List::Copies as usize] = if let Tab::Copies(filter) = tab { filter.number() + 1 } else { 0 };
-    shows[List::Recent as usize] = if let Tab::Recent(filter) = tab { filter.number() + 1 } else { 0 };
-    shows[List::Choices as usize] = tab.number() as u32;
-    shows[List::Notes as usize] = crate::notes::view() as u32;
-    shows[List::Events as usize] = calendar::shown().1.number() as u32;
+    shows[List::Copies.number()] = if let Tab::Copies(filter) = tab { filter.number() + 1 } else { 0 };
+    shows[List::Recent.number()] = if let Tab::Recent(filter) = tab { filter.number() + 1 } else { 0 };
+    shows[List::Choices.number()] = tab.number() as u32;
+    shows[List::Notes.number()] = crate::notes::view() as u32;
+    shows[List::Events.number()] = calendar::shown().1.number() as u32;
     shows
 }
 
@@ -1379,6 +1427,9 @@ enum Block {
     /// lane shows them; else one row of their pictures alone), and the place to add more.
     /// (`over`: something dragged over it from elsewhere, to be kept at hand as it is let go.)
     Apps { apps: Vec<(String, String)>, rows: usize, named: bool, over: bool },
+    /// A group of the workbench's icons (by the group's number), each by its name and what opens it, in `rows` rows
+    /// (named, as a whole lane shows them; else one row of their pictures alone).
+    Icons { group: u32, items: Vec<(String, String)>, rows: usize, named: bool },
     /// The files come lately, as `page` has them, the newest first (those come together as one: see
     /// `station::recent::listed`; a list under the day each came), in room `tall` high, scrolled through past it, and
     /// `nowhere`: where none can come (see `station::recent::nowhere`).
@@ -1526,6 +1577,8 @@ pub enum Bench {
     Notes(Vec<NoteCard>),
     /// What is kept at hand.
     Apps(Vec<(String, String)>),
+    /// A group of the workbench's icons (by the group's number), each by its name and what opens it.
+    Icons(u32, Vec<(String, String)>),
     /// The time, and the day.
     Time { figure: String, unit: String, dates: Vec<String>, weather: Option<weather::Chip> },
     /// The search box (see `Block::Search`).
@@ -2856,6 +2909,28 @@ fn apps_rows(count: usize, theme: &Theme) -> usize {
     (count + 1).div_ceil(across).clamp(1, APP_ROWS)
 }
 
+/// A group's lane: the icons it holds under their names, in as many rows as they take (up to `APP_ROWS`, the rest
+/// scrolled to), and the place to add more after them; in a lane too small for all of them, their pictures in one row,
+/// named too where `named`.
+fn icons_lane(group: u32, full: bool, theme: &Theme, lang: Lang) -> Vec<Block> {
+    let items = crate::station::desktop::named_in(group);
+    // (As many rows as the group was kept room for, else as many as they take.)
+    let rows = match (full, crate::station::desktop::rows_of(group)) {
+        (false, _) => 1,
+        (true, Some(rows)) => usize::from(rows).clamp(1, usize::from(crate::station::desktop::ROWS_MOST)),
+        (true, None) => icons_rows(items.len(), theme),
+    };
+    let name = crate::station::desktop::name_of(group, &format!("{} {group}", lang.pick("图标组", "Icons")));
+    vec![head(name, "", "", false), Block::Icons { group, items, rows, named: full || crate::station::apps::always_named() }]
+}
+
+/// The rows a whole group's lane takes for `count` icons (and the place to add more) across a column's room in `theme`'s
+/// skin, up to `APP_ROWS` (more scrolled to).
+fn icons_rows(count: usize, theme: &Theme) -> usize {
+    let across = (((COLUMN_WIDTH - 2.0 * theme.pad_x) / APP_CELL_W) as usize).max(1);
+    (count + 1).div_ceil(across).clamp(1, APP_ROWS)
+}
+
 /// The picture of what is kept at hand (`target`, what opens it) in the square `side` wide at (`x`, `y`): as Explorer
 /// shows it (a file with a thumbnail of its own by that, whole); a web address, by its site's first letter. Where it is
 /// not `named` beside it, one shown by a picture others of its kind share (a folder, a file shown by its kind's icon, a
@@ -3097,6 +3172,108 @@ fn paint_apps(frame: &dyn Canvas, scene: &Scene, (left, top, width): (f32, f32, 
     scroll_bar(frame, theme, List::Apps, (left, top, width, tall), scroll, most, hits);
     hits.push((left - 4.0, top - SHELF_GAP - HEAD - HEAD_GAP, width + 8.0, tall + SHELF_GAP + HEAD + HEAD_GAP + 4.0, Hit::AppsArea));
     hits.extend(places.into_iter().filter_map(|hit| shown_in(hit, view)));
+}
+
+/// A group's icons as a lane lays them out (see `Block::Icons`) from (`left`, `top`), `width` across, `tall` down:
+/// named cells spread over the width, in as many rows as there is room for, scrolled through where they take more, and
+/// after the last the place to add more; or one row of pictures (as many as fit). A press on one opens it (see
+/// `Hit::Icon`), and on the place after them adds more (see `Hit::AddIcons`).
+#[allow(clippy::too_many_arguments)]
+fn paint_icons(frame: &dyn Canvas, scene: &Scene, (left, top, width): (f32, f32, f32), group: u32, items: &[(String, String)], tall: f32, named: bool, hits: &mut Vec<HitBox>) {
+    let theme = scene.theme;
+    let (cell_w, cell_h) = if named { (APP_CELL_W, APP_CELL_H) } else { (APP_SIDE + APP_GAP, APP_SIDE) };
+    let mut placed = Vec::new();
+    let across = ((width / cell_w) as usize).max(1);
+    let gap = if named && across > 1 { (width - across as f32 * cell_w) / (across - 1) as f32 } else { 0.0 };
+    // (The place to add more comes after them all: shown where it is in the room, not where the pictures are one row.)
+    let count = if named { items.len() + 1 } else { items.len().min(across) };
+    let whole = count.div_ceil(across) as f32 * (cell_h + APP_GAP) - APP_GAP;
+    let most = (whole - tall).max(0.0);
+    let scroll = scene.scrolls.at(List::Icons(group)).clamp(0.0, most);
+    let view = (left - 4.0, top - 2.0, width + 8.0, tall + 4.0);
+    frame.clip(view.0, view.1, view.2, view.3);
+    let cell = |at: usize| (left + (at % across) as f32 * (cell_w + gap), top + (at / across) as f32 * (cell_h + APP_GAP) - scroll);
+    // (The one held and dragged: drawn after all else, where the pointer has it; the place it would go to shown as it
+    // is over it.)
+    let held = crate::station::desktop::held_in(group);
+    let over = crate::station::desktop::over_in(group);
+    for at in 0..count {
+        let (x, y) = cell(at);
+        if y + cell_h < top || y > top + tall {
+            continue;
+        }
+        let px = if named { x + (cell_w - APP_SIDE) / 2.0 } else { x };
+        // The place after them all: a soft square with a cross in it.
+        if at == items.len() {
+            let lit = scene.hover == Some(Hit::AddIcons(group));
+            let (w, h) = (if named { APP_SIDE } else { APP_SIDE }, APP_SIDE);
+            let (x, y) = (px, y);
+            frame.fill_rounded(Color::hex(if theme.dark { 0xFFFFFF } else { 0x000000 }, if lit { 0.10 } else { 0.04 }), x, y, w, h, 10.0);
+            paint_plus(frame, theme, x + w / 2.0, y + h / 2.0, 9.0, if lit { theme.text } else { theme.text2 });
+            if named {
+                centred(frame, &scene.lang.pick("添加", "Add"), theme.small, theme.text2, x - (cell_w - APP_SIDE) / 2.0, y + APP_SIDE + 4.0, cell_w);
+            }
+            placed.push((x, y, w, h, Hit::AddIcons(group)));
+            continue;
+        }
+        let (name, target) = &items[at];
+        // (Held: drawn where the pointer has it, its place left empty here.)
+        if held.as_ref().is_some_and(|(held, _)| held == target) {
+            continue;
+        }
+        // (Named by what opens it: the same number each time it is drawn, as quick launch's are.)
+        let hit = Hit::Icon(group, crate::station::desktop::number_of(target));
+        if scene.hover == Some(hit) {
+            frame.fill_rounded(theme.hover, x - 2.0, y - 2.0, (if named { cell_w } else { APP_SIDE }) + 4.0, cell_h + 4.0, plate_round(theme, GLASS_ROW_ROUND, 2.0));
+        }
+        frame.key(&format!("icons.{group}.{target}"));
+        paint_app(frame, theme, name, target, px, y, APP_SIDE, named);
+        // (Its name under it where it is named, shortened to the cell: its whole name said as the pointer comes over it
+        // where it is shortened, or not shown.)
+        let shown = if named { fitted(frame, name, theme.small, cell_w) } else { "".into() };
+        if named {
+            centred(frame, &shown, theme.small, theme.text2, x, y + APP_SIDE + 4.0, cell_w);
+        }
+        placed.push((x, y, if named { cell_w } else { APP_SIDE }, cell_h, hit));
+        name_shown(&mut placed, hit, name, &shown);
+        if !named {
+            placed.push((x, y, APP_SIDE, cell_h, Hit::Pictured));
+        }
+    }
+    frame.key("");
+    // (The place it would go to, under the one held: a soft plate where it would land.)
+    if let Some(over) = over {
+        let (x, y) = cell(usize::from(over).min(items.len().saturating_sub(1)));
+        frame.fill_rounded(Color::hex(if theme.dark { 0xFFFFFF } else { 0x000000 }, 0.07), x, y - 2.0, if named { cell_w } else { APP_SIDE }, cell_h + 4.0, plate_round(theme, GLASS_ROW_ROUND, 2.0));
+    }
+    if let Some((held, point)) = &held {
+        placed.retain(|hit| !matches!(hit.4, Hit::Icon(..)));
+        if let Some((name, target)) = items.iter().find(|(_, target)| target == held) {
+            let picture_in = if named { (cell_w - APP_SIDE) / 2.0 } else { 0.0 };
+            paint_held_app(frame, scene, name, target, point.0 - APP_SIDE / 2.0 - picture_in, point.1 - APP_SIDE / 2.0, APP_SIDE);
+        }
+    }
+    frame.unclip();
+    // (Its things first, as much of them as shows: a press finds a thing before the list, and the list's room after it
+    // for what is dropped on it.)
+    hits.extend(placed.into_iter().filter_map(|hit| shown_in(hit, view)));
+    hits.push((left, top, width, tall, Hit::IconsArea(group)));
+    if most > 0.0 {
+        hits.push((left, top, width, tall, Hit::List(List::Icons(group), most.to_bits())));
+    }
+    // (No bar beside them: they are scrolled through by the wheel alone, its track left to the icons.)
+    // (The places one dragged among them may go to, standing still: after all else, so a press finds a thing first.)
+    let places: Vec<HitBox> = (0..items.len()).map(|at| {
+        let (x, y) = cell(at);
+        (x, y, if named { cell_w } else { APP_SIDE }, cell_h, Hit::IconSlot(group, at as u16))
+    }).collect();
+    hits.extend(places.into_iter().filter_map(|hit| shown_in(hit, view)));
+}
+
+/// A cross `r` from its middle at (`x`, `y`), two strokes: the mark of a place where more is added.
+fn paint_plus(frame: &dyn Canvas, _theme: &Theme, x: f32, y: f32, r: f32, color: Color) {
+    frame.fill_rounded(color, x - r, y - 1.0, r * 2.0, 2.0, 1.0);
+    frame.fill_rounded(color, x - 1.0, y - r, 2.0, r * 2.0, 1.0);
 }
 
 /// A thing kept at hand held and dragged, its picture `side` square at (`x`, `y`): lifted off the others, a little
@@ -3493,6 +3670,8 @@ impl Block {
             Block::Shelf { tall, .. } | Block::Copies { tall, .. } | Block::Recent { tall, .. } | Block::Notes { tall, .. } | Block::Todo { tall, .. } => Some(*tall),
             // (Quick launch's named cells: its pictures in one row stay as they are.)
             Block::Apps { rows, named: true, .. } => Some(apps_tall(*rows, true)),
+            // (As quick launch's: the desktop's icons named, in rows.)
+            Block::Icons { rows, named: true, .. } => Some(apps_tall(*rows, true)),
             Block::Calendar(lane) => calendar::list_tall(lane),
             _ => None,
         }
@@ -3556,6 +3735,7 @@ impl Block {
             Block::Across(rows) => rows.iter().map(|row| across_tall(row)).sum::<f32>() + rows.len().saturating_sub(1) as f32 * ACROSS_ROW_GAP,
             Block::Shelf { tall, .. } | Block::Copies { tall, .. } | Block::Recent { tall, .. } | Block::Notes { tall, .. } => SHELF_GAP + tall,
             Block::Apps { rows, named, .. } => SHELF_GAP + apps_tall(*rows, *named),
+            Block::Icons { rows, named, .. } => SHELF_GAP + apps_tall(*rows, *named),
         }
     }
 }
@@ -3605,6 +3785,11 @@ impl Hash for Block {
             Block::StuckNote(note) => note.hash(state),
             Block::Apps { apps, rows, named, over } => {
                 (apps, rows, named, over).hash(state);
+                crate::station::thumbs::changes().hash(state);
+            }
+            // (The desktop's icons' pictures are looked up as quick launch's are: drawn again as those come.)
+            Block::Icons { items, rows, named, .. } => {
+                (items, rows, named).hash(state);
                 crate::station::thumbs::changes().hash(state);
             }
             // (A station's pages: the devices nearby drawn at their foot as something is dragged too, see `paint_strip`.)
@@ -4976,6 +5161,10 @@ fn lane(scene: &Scene, id: &str, detail: Detail) -> Option<Vec<Block>> {
         }
         "station" => station_lane(full, scene.tab, lang),
         "apps" => apps_lane(full, crate::station::apps::always_named(), scene.theme, lang),
+        id if id.starts_with(crate::station::desktop::LANE) => {
+            let group = crate::station::desktop::number_of_lane(id)?;
+            icons_lane(group, full, scene.theme, lang)
+        }
         "notes" => notes_lane(full, lang),
         "todo" => todo::todo_lane(full, lang),
         "calendar" => calendar::calendar_lane(full, prefs, lang),
@@ -5594,6 +5783,7 @@ fn paint_lane(frame: &dyn Canvas, scene: &Scene, lane: &Lane, area: Rect, (grow,
             Block::Copies { .. } => "copies",
             Block::Recent { .. } => "recent",
             Block::Apps { .. } => "apps",
+            Block::Icons { .. } => "icons",
             Block::Notes { .. } => "notes",
             Block::StuckNote(_) => "stuck",
             Block::Bench(_) => "bench",
@@ -6108,6 +6298,9 @@ fn paint_lane(frame: &dyn Canvas, scene: &Scene, lane: &Lane, area: Rect, (grow,
             }
             (Block::Apps { apps, rows, named, over }, Pass::Content) => {
                 paint_apps(frame, scene, (left, y + SHELF_GAP, width), apps, apps_tall(*rows, *named) + spare, *named, *over, hits);
+            }
+            (Block::Icons { group, items, rows, named }, Pass::Content) => {
+                paint_icons(frame, scene, (left, y + SHELF_GAP, width), *group, items, apps_tall(*rows, *named) + spare, *named, hits);
             }
             (Block::Recent { rows, page, tall, nowhere }, Pass::Content) => {
                 paint_recent(frame, scene, ink, (left, y + SHELF_GAP, width), rows, page, *tall + spare, *nowhere, hits);
@@ -8519,6 +8712,7 @@ fn bench(scene: &Scene, id: &str) -> Option<Bench> {
         }
         "notes" => Bench::Notes(crate::notes::listed().iter().map(|note| note_card(note, lang, now, BENCH_LINES)).collect()),
         "apps" => Bench::Apps(crate::station::apps::named()),
+        _ if crate::station::desktop::number_of_lane(id).is_some() => Bench::Icons(crate::station::desktop::number_of_lane(id)?, crate::station::desktop::named_in(crate::station::desktop::number_of_lane(id)?)),
         "time" => {
             let now = text::Local::at(scene.latest().t);
             let (figure, unit) = now.time(text::twelve_hours(), lang);
@@ -8998,6 +9192,44 @@ fn paint_bench(frame: &dyn Canvas, scene: &Scene, ink: super::theme::Ink, (x, y,
                 hits.push((px, py, grid.cell, grid.cell + name, Hit::AppSlot(at as u16)));
             }
             hits.push((x, y, w, h, Hit::AppsArea));
+        }
+        Bench::Icons(group, items) => {
+            // (Named under their pictures where quick launch's always are: see `apps::always_named`.)
+            let named = crate::station::apps::always_named();
+            let grid = Grid::in_room((x, y, w, h), 52.0, named);
+            let footed = grid.foot > 0.0;
+            let turned = grid.turned(scene, List::Icons(*group), items.len());
+            let cell = |at: usize| grid.place(items.len(), at, turned, w);
+            let draw = |hits: &mut Vec<HitBox>, at: usize, _: (f32, f32), side: f32, current: bool| {
+                let (name, target) = &items[at];
+                let (cx, cy) = cell(at);
+                let hit = Hit::Icon(*group, crate::station::desktop::number_of(target));
+                if current {
+                    if lit(hit) {
+                        frame.fill_rounded(theme.hover, cx - 3.0, cy - 3.0, side + 6.0, side + 6.0 + if named { GRID_NAME } else { 0.0 }, plate_round(theme, GLASS_ROW_ROUND, 3.0));
+                    }
+                    frame.key(&format!("icons.{group}.{target}"));
+                }
+                paint_app(frame, theme, name, target, cx, cy, side, named);
+                let shown = if named { fitted(frame, name, theme.small, side + GRID_GAP - 2.0).to_string() } else { String::new() };
+                if named {
+                    centred(frame, &shown, theme.small, theme.text2, cx - GRID_GAP / 2.0, cy + side + 2.0, side + GRID_GAP);
+                }
+                if current {
+                    frame.key("");
+                    hits.push((cx, cy, side, side + if named { GRID_NAME } else { 0.0 }, hit));
+                    if named || !footed {
+                        name_shown(hits, hit, name, &shown);
+                    }
+                    // (Its name shown nowhere by it, under it nor at the foot: by its picture alone.)
+                    if !named && !footed {
+                        hits.push((cx, cy, side, side, Hit::Pictured));
+                    }
+                }
+            };
+            let small = |at: usize, (cx, cy): (f32, f32), side: f32| paint_app(frame, theme, &items[at].0, &items[at].1, cx, cy, side, named);
+            let hovered = items.iter().find(|(_, target)| lit(Hit::Icon(*group, crate::station::desktop::number_of(target)))).map(|(name, _)| name.as_str()).filter(|_| !named);
+            paint_grid(frame, scene, hits, (x, y, w, h), &grid, items.len(), List::Icons(*group), &draw, &small, Foot { hovered, written: None });
         }
         Bench::Notes(notes) => {
             if notes.is_empty() {
@@ -14372,15 +14604,15 @@ seven".into()));
     fn pages_are_turned_to_a_page() {
         let mut scrolls = Scrolls::default();
         scrolls.turn_pages(List::Apps, PAGE, PAGE, 2.0 * PAGE);
-        assert_eq!(scrolls.to[List::Apps as usize], PAGE);
+        assert_eq!(scrolls.to[List::Apps.number()], PAGE);
         scrolls.turn_pages(List::Apps, PAGE * 0.3, PAGE, 2.0 * PAGE);
-        assert_eq!(scrolls.to[List::Apps as usize], PAGE);
+        assert_eq!(scrolls.to[List::Apps.number()], PAGE);
         scrolls.turn_pages(List::Apps, PAGE * 0.3, PAGE, 2.0 * PAGE);
-        assert_eq!(scrolls.to[List::Apps as usize], 2.0 * PAGE);
+        assert_eq!(scrolls.to[List::Apps.number()], 2.0 * PAGE);
         scrolls.turn_pages(List::Apps, 5.0 * PAGE, PAGE, 2.0 * PAGE);
-        assert_eq!(scrolls.to[List::Apps as usize], 2.0 * PAGE);
+        assert_eq!(scrolls.to[List::Apps.number()], 2.0 * PAGE);
         scrolls.turn_pages(List::Apps, -PAGE, PAGE, 2.0 * PAGE);
-        assert_eq!(scrolls.to[List::Apps as usize], PAGE);
+        assert_eq!(scrolls.to[List::Apps.number()], PAGE);
     }
 
     /// Pages swiped: held where the hand is, then let go, on to the page nearest; flicked, the next that way (from
@@ -14392,23 +14624,23 @@ seven".into()));
         scrolls.hold(List::Notes, 0.4 * PAGE, most);
         assert_eq!(scrolls.at(List::Notes), 0.4 * PAGE);
         scrolls.let_go_pages(List::Notes, 0.0, PAGE, most);
-        assert_eq!(scrolls.to[List::Notes as usize], 0.0);
+        assert_eq!(scrolls.to[List::Notes.number()], 0.0);
         scrolls.hold(List::Notes, 0.6 * PAGE, most);
         scrolls.let_go_pages(List::Notes, 0.0, PAGE, most);
-        assert_eq!(scrolls.to[List::Notes as usize], PAGE);
+        assert_eq!(scrolls.to[List::Notes.number()], PAGE);
         scrolls.hold(List::Notes, 1.1 * PAGE, most);
         scrolls.let_go_pages(List::Notes, 1.0, PAGE, most);
-        assert_eq!(scrolls.to[List::Notes as usize], 2.0 * PAGE);
+        assert_eq!(scrolls.to[List::Notes.number()], 2.0 * PAGE);
         scrolls.hold(List::Notes, 1.9 * PAGE, most);
         scrolls.let_go_pages(List::Notes, -1.0, PAGE, most);
-        assert_eq!(scrolls.to[List::Notes as usize], PAGE);
+        assert_eq!(scrolls.to[List::Notes.number()], PAGE);
         scrolls.hold(List::Notes, 9.0 * PAGE, most);
         assert_eq!(scrolls.at(List::Notes), most);
         scrolls.let_go_pages(List::Notes, 1.0, PAGE, most);
-        assert_eq!(scrolls.to[List::Notes as usize], most);
+        assert_eq!(scrolls.to[List::Notes.number()], most);
         scrolls.hold(List::Notes, -PAGE, most);
         scrolls.let_go_pages(List::Notes, -1.0, PAGE, most);
-        assert_eq!(scrolls.to[List::Notes as usize], 0.0);
+        assert_eq!(scrolls.to[List::Notes.number()], 0.0);
     }
 
     /// A press on a note, or on a program kept at hand, names it, not its place: the list changed before the press is
@@ -15651,7 +15883,7 @@ seven".into()));
     fn a_list_shown_another_way_starts_at_its_top() {
         let notes = |shown: u32| {
             let mut shows = [0; LISTS];
-            shows[List::Notes as usize] = shown;
+            shows[List::Notes.number()] = shown;
             shows
         };
         let mut scrolls = Scrolls::default();
@@ -15818,7 +16050,7 @@ seven".into()));
         assert_eq!(Tab::Recent(Default::default()).again(words), Tab::Recent(Default::default()));
         assert_eq!(words.page(), Tab::Copies(Filter::All));
         // (A filter chosen starts its list from the top: it scrolls for each alone.)
-        assert_ne!(lists_show(words)[List::Copies as usize], lists_show(Tab::Copies(Filter::All))[List::Copies as usize]);
+        assert_ne!(lists_show(words)[List::Copies.number()], lists_show(Tab::Copies(Filter::All))[List::Copies.number()]);
     }
 
     /// Quick launch whole in a column: its rows as many as its things take across the room its skin leaves (the place

@@ -3602,6 +3602,7 @@ fn takes(hits: &[view::HitBox], from: (f32, f32), size: (f32, f32), pinned: bool
     for &(.., hit) in hits.iter().filter(|hit| under(hit)).filter(|hit| hit.4.takes_press()) {
         match hit {
             view::Hit::App(number) => return Takes::App(number),
+            view::Hit::Icon(group, number) => return Takes::Icon(group, number),
             view::Hit::Note(number) if !hits.iter().any(|one| one.4 == view::Hit::Words(number)) => return Takes::Note(number),
             _ => {}
         }
@@ -3657,6 +3658,9 @@ enum Takes {
     Shelf(view::Hit),
     /// A thing kept at hand (by its number): moved among them, or opened (see `station::apps::Moving`).
     App(u64),
+    /// An icon of one of the workbench's groups (the group, the icon): opened as a press on it opens it (see
+    /// `station::desktop`).
+    Icon(u32, u64),
     /// A note's card on a list of notes (by its number): pulled off onto the desktop, or opened (see `Widget::note_press`).
     Note(u64),
     Track(view::HitBox),
@@ -4588,6 +4592,13 @@ impl Widget {
                 if self.apps.press(number, from) {
                     note("widget: a thing kept at hand pressed");
                     self.follow_pointer();
+                }
+                return;
+            }
+            // (Opened as the panel opens it: nothing to drag among them on the desktop.)
+            Takes::Icon(group, number) => {
+                if let Some(icon) = crate::station::desktop::numbered_in(group, number) {
+                    crate::station::run::ask(crate::station::run::Ask::Launch(icon.target));
                 }
                 return;
             }

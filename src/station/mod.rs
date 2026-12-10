@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod catch;
 pub mod clipboard;
+pub mod desktop;
 pub mod drag;
 pub mod drop;
 pub mod found;
@@ -184,6 +185,24 @@ pub fn pressed(hit: crate::ui::view::Hit) -> bool {
             if let Some(app) = apps::numbered(number) {
                 run::ask(run::Ask::Launch(app.target.clone()));
             }
+        }
+        // An icon in one of the workbench's groups: opened, as a press on the desktop itself opens it (the shell reads
+        // a shortcut).
+        Hit::Icon(_, number) => {
+            if let Some(icon) = desktop::shown().iter().flat_map(|group| group.icons.clone()).find(|icon| desktop::number_of(&icon.target) == number) {
+                run::ask(run::Ask::Launch(icon.target));
+            }
+        }
+        // The place in a group where more icons are added: Windows' chooser, then they are in it.
+        Hit::AddIcons(group) => {
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+                let chosen = desktop::choose_files();
+                if !chosen.is_empty() {
+                    desktop::add(group, desktop::icons_of(chosen));
+                }
+            });
         }
         // A file come lately: put on the clipboard as a file (pressed again within a double click's time, opened).
         // Files come together: put on the clipboard (pressed again, their folder opened, showing them chosen: opened,

@@ -755,6 +755,36 @@ pub fn pretend_workbench(lang: Lang, props: &Path) -> Result<(), String> {
         came(8, own(&[downloads, if zh { "合同扫描件.zip" } else { "Contract scans.zip" }], None)?, 60 * 26, 12_400_000, Kind::Archive, Some("pan.baidu.com")),
     ]);
     let app = |target: &str, name: &str| crate::station::apps::App { target: target.into(), name: name.into(), alias: None };
+    // (The workbench's icons, in two groups, as the workbench's own lanes show them.)
+    let icon = |target: &str, name: &str| crate::station::desktop::Icon { target: target.into(), name: name.into() };
+    crate::station::desktop::pretend(vec![
+        crate::station::desktop::Group {
+            id: 1,
+            name: if zh { "常用".into() } else { "Frequent".into() },
+            // (As many rows as its icons take.)
+            rows: None,
+            icons: vec![
+                icon(r"C:\Windows\explorer.exe", if zh { "文件资源管理器" } else { "File Explorer" }),
+                icon(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
+                icon(r"C:\Windows\System32\notepad.exe", if zh { "记事本" } else { "Notepad" }),
+                icon(r"C:\Windows\System32\mspaint.exe", if zh { "画图" } else { "Paint" }),
+                icon(r"C:\Windows\System32\calc.exe", if zh { "计算器" } else { "Calculator" }),
+                icon(r"C:\Windows\System32\cmd.exe", if zh { "命令提示符" } else { "Command Prompt" }),
+            ],
+        },
+        crate::station::desktop::Group {
+            id: 2,
+            name: if zh { "游戏".into() } else { "Games".into() },
+            // (Kept room for five rows of them, though it has four: as its size was set in the settings.)
+            rows: Some(5),
+            icons: vec![
+                icon(r"C:\Windows\regedit.exe", if zh { "注册表编辑器" } else { "Registry Editor" }),
+                icon(r"C:\Windows\System32\mstsc.exe", if zh { "远程桌面" } else { "Remote Desktop" }),
+                icon(r"C:\Windows\System32\osk.exe", if zh { "屏幕键盘" } else { "On-Screen Keyboard" }),
+                icon(r"C:\Windows\System32\magnify.exe", if zh { "放大镜" } else { "Magnifier" }),
+            ],
+        },
+    ]);
     crate::station::apps::pretend(vec![
         app(r"C:\Windows\explorer.exe", if zh { "文件资源管理器" } else { "File Explorer" }),
         app(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
@@ -955,7 +985,12 @@ fn film(gfx: &Gfx, script: &Script, shot: &Shot, info: &StaticInfo, desktop: &cr
     known.extend(["memory", "network", "disk", "processes", "storage", "board", "battery", "devices", "system", "time", "wsl", "docker", "ports"].map(String::from));
     if shot.workbench {
         known.extend(["station", "notes", "todo", "apps"].map(String::from));
+        // (Its lanes of icons, one for each group the workbench was given.)
+        known.extend(crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id)));
         pretend_workbench(lang, &folder.join("props"))?;
+        // (What the workbench just pretended, its groups among them.)
+        known.retain(|id| crate::station::desktop::number_of_lane(id).is_none());
+        known.extend(crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id)));
     }
     let tab = match shot.tab.as_deref() {
         Some("copies") => crate::ui::view::Tab::Copies(Default::default()),

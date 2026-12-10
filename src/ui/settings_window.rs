@@ -1716,6 +1716,8 @@ enum Named {
     /// The city the weather is shown for (see `WeatherSearch`): on one line, searched for as the keys pause, the places
     /// found listed under it to be chosen.
     WeatherPlace,
+    /// A group of the workbench's icons, by its number: its name written in its row (see `station::desktop`).
+    IconGroup(u32),
 }
 
 /// The calendar being subscribed to (see `Row::Subscribe`): its address as last written, its reading under way, and
@@ -1838,6 +1840,10 @@ const PEN: f32 = 24.0;
 /// How wide the box this PC's name is written in is, in its row (DIPs), and the most its name may be (UTF-16 units).
 const NAME_FIELD: f32 = 200.0;
 const PC_NAME_MOST: usize = 40;
+/// The most a group of icons' name is written in (UTF-16 units).
+const ICON_GROUP_MOST: usize = 24;
+/// The room one of a group of icons' buttons takes in its row (DIPs, square: an icon).
+const GROUP_BUTTON: f32 = 26.0;
 
 /// How long the caret of a sensor being named shows, and is gone, as it blinks.
 const BLINK: Duration = Duration::from_millis(530);
@@ -1922,6 +1928,14 @@ enum Target {
     /// A folder taken off those Recent files lists only, and Windows' chooser opened, to add more.
     RecentFolder(std::path::PathBuf),
     AddRecentFolder,
+    /// A group of the workbench's icons (by its number): its lane moved up or taken off; and the row that makes another
+    /// group.
+    DropIconGroup(u32),
+    RaiseIconGroup(u32),
+    AddIconGroup,
+    /// A group of icons' name written in its row, and its lane kept room for one row more (`true`) or less.
+    IconGroupName(u32),
+    IconGroupRows(u32, bool),
     /// A folder whose size the storage component tells (by its path) moved up, or taken off; Windows' chooser opened, to
     /// add more.
     RaiseFolder(String),
@@ -2068,6 +2082,13 @@ enum Row {
     /// A folder Recent files lists only (while it does), and the row that adds more.
     RecentFolder(std::path::PathBuf),
     AddRecentFolder,
+    /// A group of the workbench's icons, in its own card (see `Row::Module` of `icons:<its number>`): what it is called,
+    /// the rows its lane keeps room for, and its place among the groups or its end.
+    IconGroupName(u32),
+    IconGroupSize(u32),
+    IconGroupEnd(u32),
+    /// The row that makes another group of icons.
+    AddIconGroup,
     /// Words of their own, under the rows they are about.
     Note(&'static str),
     /// The fold of the modules few want, and how many it holds.
@@ -4068,11 +4089,18 @@ impl Ui {
                         rows.extend(self.items_here(&id).into_iter().map(|name| Row::Item(id.clone(), name)));
                         rows.extend(self.fields_here(&entry.id).map(|field| Row::ModuleChoice(id.clone(), field)));
                         self.weather_rows(&id, &mut rows);
+                        // (A group of icons: what it is called, how many rows of it its lane keeps, and its place among
+                        // the groups or its end: all in its card.)
+                        if let Some(group) = crate::station::desktop::number_of_lane(&entry.id) {
+                            rows.extend([Row::IconGroupName(group), Row::IconGroupSize(group), Row::IconGroupEnd(group)]);
+                        }
                     }
                 }
                 if self.settings.station.recent {
                     self.recent_rows(&mut rows);
                 }
+                // (The row that makes another group of icons, after them all.)
+                rows.push(Row::AddIconGroup);
             }
             (Page::Ai, _) => {
                 // (No columns to choose: the component is one lane, see `view::AI_LANE`.)
@@ -5470,6 +5498,48 @@ impl Ui {
                 p("包括其子文件夹", "Including subfolders"),
                 vec![(p("选择", "Choose"), Target::AddRecentFolder, if self.choosing_folders.is_some() { Button::Quiet } else { Button::Plain })],
             ),
+            // (A group of the workbench's icons, in its card: what it is called, written there, and how many rows of them
+            // its lane keeps room for.)
+            Row::IconGroupName(group) => {
+                let name = crate::station::desktop::name_of(*group, &format!("{} {group}", pick(lang, "图标组", "Icons")));
+                (p("名称", "Name"), name.clone(), vec![(p("改名", "Rename"), Target::IconGroupName(*group), Button::Plain)])
+            }
+            Row::IconGroupSize(group) => {
+                let count = crate::station::desktop::named_in(*group).len();
+                let rows = match crate::station::desktop::rows_of(*group) {
+                    Some(rows) if lang == Lang::Zh => format!("{rows} 行"),
+                    Some(rows) => format!("{rows} rows"),
+                    None if lang == Lang::Zh => format!("随图标（{} 个）", count),
+                    None => format!("As its {count} icons"),
+                };
+                (
+                    p("大小", "Size"),
+                    match lang {
+                        Lang::Zh => format!("{rows}，最多 {} 行，多的滚动看", crate::station::desktop::ROWS_MOST),
+                        Lang::En => format!("{rows}, up to {} rows; more scroll", crate::station::desktop::ROWS_MOST),
+                    },
+                    vec![
+                        (p("少一行", "Fewer rows"), Target::IconGroupRows(*group, false), Button::Plain),
+                        (p("多一行", "More rows"), Target::IconGroupRows(*group, true), Button::Plain),
+                    ],
+                )
+            }
+            Row::IconGroupEnd(group) => {
+                let first = self.settings.icon_groups.first().map(|kept| kept.id) == Some(*group);
+                (
+                    p("这一组", "This group"),
+                    p("在面板里点“添加”加图标，拖动换顺序", "Add icons with “Add” in the panel, put in order as they are dragged").to_string(),
+                    vec![
+                        (p("上移", "Move up"), Target::RaiseIconGroup(*group), if first { Button::Quiet } else { Button::Plain }),
+                        (p("删除这组", "Remove"), Target::DropIconGroup(*group), Button::Plain),
+                    ],
+                )
+            }
+            Row::AddIconGroup => (
+                p("新建图标组", "New group of icons"),
+                p("给图标分组：每组一条通道，各放各的", "Groups of icons, each a lane of its own"),
+                vec![(p("新建", "New group"), Target::AddIconGroup, Button::Plain)],
+            ),
             Row::AddFolder => (
                 p("文件夹", "Folders"),
                 match lang {
@@ -5867,6 +5937,20 @@ impl Ui {
                 return;
             }
             Named::Sensor(_, name) => name,
+            // (A group of icons: called what is written, unless nothing is.)
+            Named::IconGroup(id) => {
+                let name = written.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if let Some(group) = self.settings.icon_groups.iter_mut().find(|group| group.id == id) {
+                    if group.name != name {
+                        group.name = name;
+                        self.save();
+                    }
+                }
+                return;
+            }
         };
         let Some((group, sensor)) = sensor_of(&name) else { return };
         let board = crate::app().info().board.clone();
@@ -6779,6 +6863,11 @@ impl Ui {
                 )),
             ),
             "apps" => (p("快捷启动", "Quick launch"), None),
+            // (A group of icons is called what the group is: renamed in its own card.)
+            _ if crate::station::desktop::number_of_lane(id).is_some() => {
+                let group = crate::station::desktop::number_of_lane(id).unwrap_or(0);
+                (crate::station::desktop::name_of(group, pick(lang, "图标组", "Icons")), None)
+            }
             "calendar" => (p("日历", "Calendar"), None),
             "search" => (p("搜索", "Search"), None),
             _ => (p("系统", "System"), None),
@@ -6992,7 +7081,13 @@ impl Ui {
     /// Whether module `id` has a card to open: items, or choices of its own, or keys to give (an AI provider read by its
     /// tool's sign-in alone, as Google's through Antigravity, has none: no chevron that opens nothing).
     fn opens(&self, id: &str) -> bool {
-        id == STORAGE || leads_to(id).is_some() || !module_fields(id.trim_start_matches(WORKBENCH)).is_empty() || !self.items_here(id).is_empty() || super::view::ai::provider_of(id).is_some_and(|provider| !provider.fields.is_empty())
+        id == STORAGE
+            || leads_to(id).is_some()
+            || !module_fields(id.trim_start_matches(WORKBENCH)).is_empty()
+            || !self.items_here(id).is_empty()
+            // (A group of icons has its name, its size and its end to open onto.)
+            || crate::station::desktop::number_of_lane(id.trim_start_matches(WORKBENCH)).is_some()
+            || super::view::ai::provider_of(id).is_some_and(|provider| !provider.fields.is_empty())
     }
 
     /// The key of the AI provider whose lane is module `id`, its field `field`, and where it is taken from.
@@ -7524,6 +7619,57 @@ impl Ui {
                 self.settings.storage_folders.retain(|had| *had != path);
                 self.save();
             }
+            // (A group of icons: its lane put first among its own kind, or taken away with its icons.)
+            Target::RaiseIconGroup(group) => {
+                let lane = crate::station::desktop::lane(group);
+                if let Some(list) = self.settings.view["workbench"].as_array_mut() {
+                    if let Some(at) = list.iter().position(|entry| entry["id"].as_str() == Some(lane.as_str())) {
+                        let entry = list.remove(at);
+                        let first = list.iter().position(|entry| entry["id"].as_str().is_some_and(|id| crate::station::desktop::number_of_lane(id).is_some())).unwrap_or(0);
+                        list.insert(first, entry);
+                    }
+                }
+                self.save();
+            }
+            Target::DropIconGroup(group) => {
+                self.settings.icon_groups.retain(|kept| kept.id != group);
+                let lane = crate::station::desktop::lane(group);
+                if let Some(list) = self.settings.view["workbench"].as_array_mut() {
+                    list.retain(|entry| entry["id"].as_str() != Some(lane.as_str()));
+                }
+                self.save();
+            }
+            // (Its name written in its row: see `begin_naming`, and `end_rename` as it is kept.)
+            Target::IconGroupName(group) => {
+                let name = crate::station::desktop::name_of(group, "");
+                self.begin_naming(Named::IconGroup(group), &name, ICON_GROUP_MOST);
+            }
+            // (One row more, or less, down to one: from as many as its icons take where it is not set yet.)
+            Target::IconGroupRows(group, more) => {
+                let rows = crate::station::desktop::rows_of(group).unwrap_or_else(|| {
+                    let count = crate::station::desktop::named_in(group).len();
+                    (count.div_ceil(4) as u16).clamp(1, crate::station::desktop::ROWS_MOST)
+                });
+                let rows = if more { (rows + 1).min(crate::station::desktop::ROWS_MOST) } else { rows.saturating_sub(1).max(1) };
+                if let Some(kept) = self.settings.icon_groups.iter_mut().find(|kept| kept.id == group) {
+                    if kept.rows != Some(rows) {
+                        kept.rows = Some(rows);
+                        self.save();
+                    }
+                }
+            }
+            // (Another group after them all, its lane after the last of its kind on the workbench.)
+            Target::AddIconGroup => {
+                let id = self.settings.icon_groups.iter().map(|group| group.id).max().unwrap_or(0) + 1;
+                let name = format!("{} {id}", pick(self.lang, "图标组", "Icons"));
+                self.settings.icon_groups.push(crate::station::desktop::Group { id, name, icons: Vec::new(), rows: None });
+                let lane = crate::station::desktop::lane(id);
+                let mut list: Vec<serde_json::Value> = self.settings.view["workbench"].as_array().cloned().unwrap_or_default();
+                let after = list.iter().rposition(|entry| entry["id"].as_str().is_some_and(|id| crate::station::desktop::number_of_lane(id).is_some())).map_or(0, |at| at + 1);
+                list.insert(after, serde_json::json!({ "id": lane, "on": true }));
+                self.settings.view["workbench"] = serde_json::Value::Array(list);
+                self.save();
+            }
             Target::CheckNow => update::check_now(update::Asker::Settings),
             Target::Module(id) => {
                 let (list, bare) = self.list(&id);
@@ -7879,6 +8025,12 @@ impl Ui {
                 Row::WeatherFound(id, at) if self.expanded.contains(&id) && self.found_fresh() => vec![Target::WeatherFound(at)],
                 Row::WeatherFound(..) | Row::WeatherCredit(_) => vec![],
                 Row::AddFolder if self.may_add_folder() && self.expanded.contains(STORAGE) => vec![Target::AddFolder],
+                // (A group of icons: its buttons, then its name, or where it is being renamed, the name written in.)
+                // (A group of icons, in its card: its name written there, its size one row at a time, and its end.)
+                Row::IconGroupName(group) => vec![Target::IconGroupName(group)],
+                Row::IconGroupSize(group) => vec![Target::IconGroupRows(group, false), Target::IconGroupRows(group, true)],
+                Row::IconGroupEnd(group) => vec![Target::RaiseIconGroup(group), Target::DropIconGroup(group)],
+                Row::AddIconGroup => vec![Target::AddIconGroup],
                 Row::Folder(path) if self.module_on(STORAGE) && self.expanded.contains(STORAGE) => {
                     let first = self.settings.storage_folders.first() == Some(&path);
                     (!first).then(|| Target::RaiseFolder(path.clone())).into_iter().chain([Target::DropFolder(path)]).collect()
@@ -8998,6 +9150,7 @@ impl Ui {
                 _ => (None, None),
             };
             let usable = inside.unwrap_or(true);
+            // (A group of icons: a row like any other, its buttons as they are drawn.)
             match row {
                 Row::More(count) => self.more_row(frame, palette, count, left, y, width, row_height, now),
                 // (A page of another's: that one's name before its own, pressed to turn back to it.)
@@ -9740,7 +9893,80 @@ impl Ui {
                     frame.icon(Icon::Megaphone, Point { x: left + ROW_SIDE + 8.0, y: top + 10.0 }, 16.0, palette.selection);
                     field_label(frame, palette, &name, Some(&detail), Font::new(Family::Segoe, 14.0, 600.0), hint, words_left, y + row_height / 2.0, room);
                 }
-                Row::Update | Row::Version | Row::Shortcut(_) | Row::Diagnostics | Row::Guide | Row::AgentConfig | Row::MyReports | Row::Report(_) | Row::Uninstall | Row::Quit | Row::Manage(_) | Row::NetEase | Row::RecentFolder(_) | Row::AddRecentFolder | Row::NearbyFolder => {
+                // A group of icons, in its card: what it is called (written in where it is renamed), how many rows of
+                // them its lane keeps room for, and its place among the groups or its end.
+                Row::IconGroupName(group) | Row::IconGroupSize(group) | Row::IconGroupEnd(group) => {
+                    fill(frame, palette.rule, left + 1.0, y, width - 2.0, 1.0, 0.0);
+                    let cy = y + row_height / 2.0;
+                    let colors = (palette.text, palette.text2);
+                    let (words_left, right) = (left + ITEM_INSET, left + width - ROW_SIDE - CHEVRON_ROOM);
+                    let lang = self.lang;
+                    let name = crate::station::desktop::name_of(group, &format!("{} {group}", pick(lang, "图标组", "Icons")));
+                    let count = crate::station::desktop::named_in(group).len();
+                    match row {
+                        // (Its name, all of the row its pen is not: a press on it writes it in.)
+                        Row::IconGroupName(_) => {
+                            let room = right - words_left;
+                            let target = Target::IconGroupName(group);
+                            let typing = self.renaming.as_ref().is_some_and(|renaming| renaming.of == Named::IconGroup(group));
+                            if typing {
+                                self.paint_rename(frame, palette, label, words_left, cy, room - 8.0, now);
+                            } else {
+                                field_label_in(frame, colors, &name, Some(pick(lang, "点这里改名", "Click to rename")), label, hint, words_left, cy, room);
+                                if usable {
+                                    self.targets.push((Rect { x: words_left, y: cy - row_height / 2.0, w: room, h: row_height }, target));
+                                }
+                            }
+                        }
+                        // (Its size, a row at a time: the icons' own height where it is not set.)
+                        Row::IconGroupSize(_) => {
+                            let said = match (crate::station::desktop::rows_of(group), lang) {
+                                (Some(rows), Lang::Zh) => format!("{rows} 行"),
+                                (Some(rows), Lang::En) => format!("{rows} rows"),
+                                (None, Lang::Zh) => format!("随图标（{count} 个）"),
+                                (None, Lang::En) => format!("As its {count} icons"),
+                            };
+                            let mut right = right;
+                            for (icon, target, there) in [(Icon::Add, Target::IconGroupRows(group, true), true), (Icon::Minus, Target::IconGroupRows(group, false), true)] {
+                                let boxed = Rect { x: right - GROUP_BUTTON, y: cy - GROUP_BUTTON / 2.0, w: GROUP_BUTTON, h: GROUP_BUTTON };
+                                right = boxed.x - 4.0;
+                                if !there {
+                                    continue;
+                                }
+                                let lit = usable && hovered.as_ref() == Some(&target);
+                                if lit {
+                                    fill(frame, palette.hover, boxed.x, boxed.y, boxed.w, boxed.h, 6.0);
+                                }
+                                frame.icon(icon, Point { x: boxed.x + boxed.w / 2.0, y: cy }, 14.0, if lit { palette.text } else { palette.text2 });
+                                if usable {
+                                    self.targets.push((boxed, target));
+                                }
+                            }
+                            field_label_in(frame, colors, pick(lang, "大小", "Size"), Some(&said), label, hint, words_left, cy, right - 4.0 - words_left);
+                        }
+                        _ => {
+                            let first = self.settings.icon_groups.first().map(|kept| kept.id) == Some(group);
+                            let mut right = right;
+                            for (icon, target, there) in [(Icon::Close, Target::DropIconGroup(group), true), (Icon::ChevronUp, Target::RaiseIconGroup(group), !first)] {
+                                let boxed = Rect { x: right - GROUP_BUTTON, y: cy - GROUP_BUTTON / 2.0, w: GROUP_BUTTON, h: GROUP_BUTTON };
+                                right = boxed.x - 4.0;
+                                if !there {
+                                    continue;
+                                }
+                                let lit = usable && hovered.as_ref() == Some(&target);
+                                if lit {
+                                    fill(frame, palette.hover, boxed.x, boxed.y, boxed.w, boxed.h, 6.0);
+                                }
+                                frame.icon(icon, Point { x: boxed.x + boxed.w / 2.0, y: cy }, 14.0, if lit { palette.text } else { palette.text2 });
+                                if usable {
+                                    self.targets.push((boxed, target));
+                                }
+                            }
+                            field_label_in(frame, colors, pick(lang, "这一组", "This group"), Some(pick(lang, "在面板里点“添加”加图标，拖动换顺序", "Add icons with “Add” in the panel; drag to reorder")), label, hint, words_left, cy, right - 4.0 - words_left);
+                        }
+                    }
+                }
+                Row::Update | Row::Version | Row::Shortcut(_) | Row::Diagnostics | Row::Guide | Row::AgentConfig | Row::MyReports | Row::Report(_) | Row::Uninstall | Row::Quit | Row::Manage(_) | Row::NetEase | Row::RecentFolder(_) | Row::AddRecentFolder | Row::NearbyFolder | Row::AddIconGroup => {
                     let Some((name, detail, buttons)) = self.button_row(&row, now) else { continue };
                     card(frame, palette, left, y, width, row_height, palette.card);
                     let mut right = left + width - ROW_SIDE;
