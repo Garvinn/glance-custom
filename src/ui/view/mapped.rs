@@ -14,8 +14,8 @@ const REACH: f32 = 6.0;
 /// A thing's picture, and the room before a name.
 const PICTURE: f32 = 16.0;
 const PICTURE_GAP: f32 = 8.0;
-/// The most rows a lane shows before it is scrolled through.
-pub(super) const ROWS_MOST: usize = 8;
+/// The most rows a lane shows before it is scrolled through, where the settings set none for it.
+pub(crate) const ROWS_MOST: usize = 8;
 
 /// A row: the number a press on it names it by, the name it is shown by, the path that opens it, whether it is a folder,
 /// and how large it is (files only).
@@ -42,9 +42,11 @@ pub(super) fn rows(folder: u32) -> Vec<Row> {
         .collect()
 }
 
-/// How many rows are in view: as many as there are, the row back out of one counting among them, up to `ROWS_MOST`.
-pub(super) fn visible(rows: usize, back: bool) -> usize {
-    (rows + usize::from(back)).min(ROWS_MOST).max(1)
+/// How many rows are in view: as many as the settings keep room for the lane (or as many as there are, up to `ROWS_MOST`),
+/// the row back out of one counting among them, one at the least.
+pub(super) fn visible(folder: u32, rows: usize, back: bool) -> usize {
+    let most = mapped::rows_of(folder).map_or(ROWS_MOST, |rows| rows as usize);
+    (rows + usize::from(back)).min(most).max(1)
 }
 
 /// A mapped folder's lane (see `Block::Mapped`): what it is called, where it walked to said at its head's end, and its
@@ -60,7 +62,7 @@ pub(super) fn lane(folder: u32, full: bool, scene: &Scene) -> Vec<Block> {
         rows.truncate(1);
     }
     let back = full && !trail.is_empty();
-    let visible = if full { visible(rows.len(), back) } else { 1 };
+    let visible = if full { visible(folder, rows.len(), back) } else { 1 };
     vec![head(name, "", aside, false), Block::Mapped { folder, rows, visible, back }]
 }
 

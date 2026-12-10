@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A folder the workbench maps: its number (its lane's id is `folder:<number>`), what it is called, and where it is.
+/// A folder the workbench maps: its number (its lane's id is `folder:<number>`), what it is called, where it is, and how
+/// many rows of it its lane keeps room for (as many as it holds, up to `ROWS_MOST`, where that is not set).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Map {
     pub id: u32,
@@ -17,6 +18,8 @@ pub struct Map {
     pub name: String,
     #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub rows: Option<u32>,
 }
 
 /// One thing a folder holds: the name it is shown by, the path that opens it, whether it is a folder, and how large it is
@@ -72,6 +75,15 @@ pub fn name_of(id: u32, fallback: &str) -> String {
 /// Where folder `id` is mapped to: none where it is not made.
 pub fn root(id: u32) -> Option<PathBuf> {
     map(id).map(|map| map.path).filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
+/// The most rows a lane keeps room for, set by hand (as many as it holds, where it is not).
+pub const ROWS_MOST: u32 = 12;
+
+/// How many rows folder `id`'s lane keeps room for, as set in the settings: none where it is not set (it holds as many as
+/// it has, up to `ROWS_MOST`).
+pub fn rows_of(id: u32) -> Option<u32> {
+    map(id).and_then(|map| map.rows).filter(|rows| (1..=ROWS_MOST).contains(rows))
 }
 
 /// Where folder `id`'s lane shows now: the folder mapped, or the one it has walked into.
@@ -224,7 +236,7 @@ mod tests {
     fn a_lane_lists_folders_first_then_files_by_name() {
         let _one = ONE_AT_A_TIME.lock().unwrap();
         let scratch = Scratch::new("lists");
-        pretend(vec![Map { id: 1, name: "测试".into(), path: scratch.0.display().to_string() }]);
+        pretend(vec![Map { id: 1, name: "测试".into(), path: scratch.0.display().to_string(), rows: None }]);
         let listed = entries(1);
         let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["内层", "note.txt"]);
@@ -236,7 +248,7 @@ mod tests {
     fn a_lane_walks_into_a_folder_and_back_out() {
         let _one = ONE_AT_A_TIME.lock().unwrap();
         let scratch = Scratch::new("walks");
-        pretend(vec![Map { id: 1, name: "测试".into(), path: scratch.0.display().to_string() }]);
+        pretend(vec![Map { id: 1, name: "测试".into(), path: scratch.0.display().to_string(), rows: None }]);
         assert!(trail(1).is_empty());
         let inner = entries(1).into_iter().find(|entry| entry.folder).unwrap();
         assert!(enter(1, &inner.path));
@@ -252,7 +264,7 @@ mod tests {
     fn a_press_names_a_thing_by_the_same_number_each_time() {
         let _one = ONE_AT_A_TIME.lock().unwrap();
         let scratch = Scratch::new("numbers");
-        pretend(vec![Map { id: 1, name: "测试".into(), path: scratch.0.display().to_string() }]);
+        pretend(vec![Map { id: 1, name: "测试".into(), path: scratch.0.display().to_string(), rows: None }]);
         let numbers: Vec<u64> = entries(1).iter().map(|entry| number_of(&entry.path)).collect();
         let again: Vec<u64> = entries(1).iter().map(|entry| number_of(&entry.path)).collect();
         assert_eq!(numbers, again);

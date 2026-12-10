@@ -1940,10 +1940,11 @@ enum Target {
     /// A group of icons' name written in its row, and its lane kept room for one row more (`true`) or less.
     IconGroupName(u32),
     IconGroupRows(u32, bool),
-    /// A folder the workbench maps (by its number): its lane moved up or taken off, the folder it shows changed, and the
-    /// row that makes another.
+    /// A folder the workbench maps (by its number): its lane moved up or taken off, the folder it shows changed, its lane
+    /// kept room for one row more (`true`) or less, and the row that makes another.
     MappedName(u32),
     MappedWhere(u32),
+    MappedRows(u32, bool),
     RaiseMapped(u32),
     DropMapped(u32),
     AddMapped,
@@ -2101,9 +2102,10 @@ enum Row {
     /// The row that makes another group of icons.
     AddIconGroup,
     /// A folder mapped, in its own card (see `Row::Module` of `folder:<its number>`): what it is called, the folder it
-    /// shows, and its place among them or its end.
+    /// shows, how many rows of it its lane keeps room for, and its place among them or its end.
     MappedName(u32),
     MappedWhere(u32),
+    MappedSize(u32),
     MappedEnd(u32),
     /// The row that makes another folder mapping.
     AddMapped,
@@ -4112,10 +4114,10 @@ impl Ui {
                         if let Some(group) = crate::station::desktop::number_of_lane(&entry.id) {
                             rows.extend([Row::IconGroupName(group), Row::IconGroupSize(group), Row::IconGroupEnd(group)]);
                         }
-                        // (A folder mapped: what it is called, which folder it shows, and its place among them or its
-                        // end.)
+                        // (A folder mapped: what it is called, which folder it shows, how tall its lane is, and its place
+                        // among them or its end.)
                         if let Some(folder) = crate::station::mapped::number_of_lane(&entry.id) {
-                            rows.extend([Row::MappedName(folder), Row::MappedWhere(folder), Row::MappedEnd(folder)]);
+                            rows.extend([Row::MappedName(folder), Row::MappedWhere(folder), Row::MappedSize(folder), Row::MappedEnd(folder)]);
                         }
                     }
                 }
@@ -4340,7 +4342,7 @@ impl Ui {
         let id = self.settings.folder_maps.iter().map(|kept| kept.id).max().unwrap_or(0) + 1;
         // (Called as the folder is, as Explorer names it.)
         let name = std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{} {id}", pick(self.lang, "文件夹", "Folder")));
-        self.settings.folder_maps.push(crate::station::mapped::Map { id, name, path });
+        self.settings.folder_maps.push(crate::station::mapped::Map { id, name, path, rows: None });
         let lane = crate::station::mapped::lane(id);
         let mut list: Vec<serde_json::Value> = self.settings.view["workbench"].as_array().cloned().unwrap_or_default();
         let after = list.iter().rposition(|entry| entry["id"].as_str().is_some_and(|id| crate::station::mapped::number_of_lane(id).is_some())).map_or_else(
@@ -5604,6 +5606,23 @@ impl Ui {
                     p("文件夹", "Folder"),
                     path,
                     vec![(p("换一个", "Choose another"), Target::MappedWhere(*folder), if self.choosing_folders.is_some() { Button::Quiet } else { Button::Plain })],
+                )
+            }
+            Row::MappedSize(folder) => {
+                let held = crate::station::mapped::entries(*folder).len();
+                let said = match (crate::station::mapped::rows_of(*folder), lang) {
+                    (Some(rows), Lang::Zh) => format!("{rows} 行"),
+                    (Some(rows), Lang::En) => format!("{rows} rows"),
+                    (None, Lang::Zh) => format!("随内容（{held} 项）"),
+                    (None, Lang::En) => format!("As its {held} entries"),
+                };
+                (
+                    p("大小", "Size"),
+                    said,
+                    vec![
+                        (p("少一行", "One row less"), Target::MappedRows(*folder, false), Button::Plain),
+                        (p("多一行", "One row more"), Target::MappedRows(*folder, true), Button::Plain),
+                    ],
                 )
             }
             Row::MappedEnd(folder) => {
@@ -7781,6 +7800,19 @@ impl Ui {
             }
             Target::MappedWhere(folder) if self.choosing_folders.is_none() => self.choose_folders(ChoosingFor::Mapped(Some(folder))),
             Target::MappedWhere(_) => {}
+            // (Its lane kept room for one row more or less: the rows it holds where none is set, one at the least and
+            // `ROWS_MOST` at the most.)
+            Target::MappedRows(folder, more) => {
+                let held = crate::station::mapped::entries(folder).len();
+                let now = crate::station::mapped::rows_of(folder).unwrap_or(held.min(crate::ui::view::mapped::ROWS_MOST) as u32).max(1);
+                let rows = if more { (now + 1).min(crate::station::mapped::ROWS_MOST) } else { now.saturating_sub(1).max(1) };
+                if let Some(mapped) = self.settings.folder_maps.iter_mut().find(|mapped| mapped.id == folder) {
+                    if mapped.rows != Some(rows) {
+                        mapped.rows = Some(rows);
+                        self.save();
+                    }
+                }
+            }
             Target::RaiseMapped(folder) => {
                 let lane = crate::station::mapped::lane(folder);
                 if let Some(list) = self.settings.view["workbench"].as_array_mut() {
@@ -8167,6 +8199,7 @@ impl Ui {
                 // (A folder mapped, in its card: its name written there, the folder it shows, and its end.)
                 Row::MappedName(folder) => vec![Target::MappedName(folder)],
                 Row::MappedWhere(folder) => vec![Target::MappedWhere(folder)],
+                Row::MappedSize(folder) => vec![Target::MappedRows(folder, false), Target::MappedRows(folder, true)],
                 Row::MappedEnd(folder) => vec![Target::RaiseMapped(folder), Target::DropMapped(folder)],
                 Row::AddMapped => vec![Target::AddMapped],
                 Row::Folder(path) if self.module_on(STORAGE) && self.expanded.contains(STORAGE) => {
@@ -10107,7 +10140,7 @@ impl Ui {
                 }
                 // A folder mapped, in its card: what it is called (written in where it is renamed), the folder it shows,
                 // and its place among them or its end.
-                Row::MappedName(folder) | Row::MappedWhere(folder) | Row::MappedEnd(folder) => {
+                Row::MappedName(folder) | Row::MappedWhere(folder) | Row::MappedSize(folder) | Row::MappedEnd(folder) => {
                     fill(frame, palette.rule, left + 1.0, y, width - 2.0, 1.0, 0.0);
                     let cy = y + row_height / 2.0;
                     let colors = (palette.text, palette.text2);
@@ -10146,6 +10179,34 @@ impl Ui {
                                 self.targets.push((Rect { x: words_left, y: cy - row_height / 2.0, w: boxed.x - 4.0 - words_left, h: row_height }, target));
                             }
                             field_label_in(frame, colors, pick(lang, "文件夹", "Folder"), Some(&said), label, hint, words_left, cy, boxed.x - 4.0 - words_left);
+                        }
+                        // (How many rows of it its lane keeps room for, a row at a time: as many as it holds where it is
+                        // not set.)
+                        Row::MappedSize(_) => {
+                            let held = crate::station::mapped::entries(folder).len();
+                            let said = match (crate::station::mapped::rows_of(folder), lang) {
+                                (Some(rows), Lang::Zh) => format!("{rows} 行"),
+                                (Some(rows), Lang::En) => format!("{rows} rows"),
+                                (None, Lang::Zh) => format!("随内容（{held} 项）"),
+                                (None, Lang::En) => format!("As its {held} entries"),
+                            };
+                            let mut right = right;
+                            for (icon, target, there) in [(Icon::Add, Target::MappedRows(folder, true), true), (Icon::Minus, Target::MappedRows(folder, false), true)] {
+                                let boxed = Rect { x: right - GROUP_BUTTON, y: cy - GROUP_BUTTON / 2.0, w: GROUP_BUTTON, h: GROUP_BUTTON };
+                                right = boxed.x - 4.0;
+                                if !there {
+                                    continue;
+                                }
+                                let lit = usable && hovered.as_ref() == Some(&target);
+                                if lit {
+                                    fill(frame, palette.hover, boxed.x, boxed.y, boxed.w, boxed.h, 6.0);
+                                }
+                                frame.icon(icon, Point { x: boxed.x + boxed.w / 2.0, y: cy }, 14.0, if lit { palette.text } else { palette.text2 });
+                                if usable {
+                                    self.targets.push((boxed, target));
+                                }
+                            }
+                            field_label_in(frame, colors, pick(lang, "大小", "Size"), Some(&said), label, hint, words_left, cy, right - 4.0 - words_left);
                         }
                         // (Its place among them or its end.)
                         _ => {

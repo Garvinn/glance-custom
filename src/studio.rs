@@ -790,6 +790,7 @@ pub fn pretend_workbench(lang: Lang, props: &Path) -> Result<(), String> {
         id: 1,
         name: if zh { "项目资料".into() } else { "Project files".into() },
         path: props.display().to_string(),
+        rows: None,
     }]);
     crate::station::apps::pretend(vec![
         app(r"C:\Windows\explorer.exe", if zh { "文件资源管理器" } else { "File Explorer" }),
@@ -1970,3 +1971,4 @@ fn panel_memory(gfx: &Gfx, surface: &mut crate::ui::gfx::Surface, window: window
     println!("panel {skin_name:<6} still {still:<5} frames {frames:>4}  ms a frame: median {:.2}, p95 {:.2}, most {:.2}  card MB: before {before}, at most {most}, then {after:?}", at(0.5), at(0.95), at(1.0));
     Ok(())
 }
+
