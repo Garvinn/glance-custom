@@ -19,6 +19,40 @@ whichever edge you give it, or onto the desktop as a widget.
 
 ![Glance's three components on one desktop in the frosted-glass look: the workbench at the left edge, the monitor at the right, and music as a strip of lyrics](docs/images/desktop-en.webp)
 
+## This repository: a customized build
+
+A fork of [lulu-loopp/glance](https://github.com/lulu-loopp/glance) with three additions to the
+workbench, kept as commits on top of upstream's so that upstream's releases still come in
+([中文说明](README.zh-CN.md#这个仓库定制版)):
+
+- **Groups of icons**: icons added by hand, not mirrored from the desktop. Each group is a lane of
+  its own, dragged into any order, renamed, and kept as many rows tall as you set (1 to 8), scrolling
+  on its own.
+- **A folder mapped**: what a folder holds, its folders first then its files, each with its size.
+  Press a folder to walk into it and “Back” to come out; press a file to open it. As many mappings
+  as you like, each renamed, told which folder to show, and kept 1 to 12 rows tall (or as many rows
+  as it holds).
+- **Heights set by hand**: both kinds of lane keep the rows set for them in the settings, in the
+  card the module's ▾ opens.
+
+Nothing else is changed. The version stays upstream's (`0.5.4-preview`) so the installer and the
+settings show what it is built on. **Turn off “Check for updates”**: the update check installs the
+official release, which would replace these lanes.
+
+### Keeping up with upstream
+
+```sh
+git remote add upstream https://github.com/lulu-loopp/glance.git   # once
+git fetch upstream --tags
+git rebase upstream/main
+git push --force-with-lease
+```
+
+A conflict, when one comes, is where upstream changed something the same commit changed — the list
+of press-taking hits (`Hit::takes_press` in `src/ui/view.rs`), or `List` in the same file, whose
+variants are numbered by hand and must be renumbered as one is inserted. Build with
+`cargo build --release`, then `makensis installer\glance.nsi` for the installer.
+
 ## Features
 
 - **Monitor**: usage, temperatures, power and fans of the CPU, graphics, memory, network, drives, motherboard and battery, the temperatures read from the hardware's own sensors. While a fullscreen game runs, its frame rate, 1% low and frame times.

@@ -14,6 +14,27 @@ Glance 是一个免费开源的 Windows 桌面工具。把鼠标推到屏幕边�
 
 ![磨砂玻璃外观的 Glance 三个组件在同一块桌面上：左边缘的工作台、右边缘的监控，以及一行歌词的音乐小组件](docs/images/desktop-zh.webp)
 
+## 这个仓库：定制版
+
+基于 [lulu-loopp/glance](https://github.com/lulu-loopp/glance) 的改动，三个新功能都落在工作台上。改动是叠加在上游之上的提交，上游发版时照常能合进来（[English](README.md#this-repository-a-customized-build)）：
+
+- **图标组**：手工添加图标，不镜像桌面。每组是一条自己的通道，可拖动换顺序、可改名、高度按设置的行数（1~8 行），每组各自滚动，不显示滚动条。
+- **文件夹映射**：列出某个文件夹里的内容，文件夹在前、文件在后，文件右侧显示大小。点文件夹在面板内进入它，最上面一行「返回上一级」退出；点文件用默认程序打开。可以建任意多个，每个可改名、可换文件夹、高度 1~12 行或随内容。
+- **高度自己定**：两类通道都按设置里的行数留位置，入口在模块右侧 ▾ 展开的卡片里。
+
+其余一切照旧。版本号沿用上游（`0.5.4-preview`），安装包和设置里看到的都还是它。**记得关掉设置里的「自动检查更新」**：那里的更新会装官方发行版，会把这个定制版连同新增的通道一起换掉。
+
+### 跟上上游的更新
+
+```sh
+git remote add upstream https://github.com/lulu-loopp/glance.git   # 只需一次
+git fetch upstream --tags
+git rebase upstream/main
+git push --force-with-lease
+```
+
+出现冲突时，只会在上游也改了同一处的地方：比如接收按压的命中白名单（`src/ui/view.rs` 的 `Hit::takes_press`），以及同一个文件里的 `List` 枚举——它的变体编号是手写的，插入新变体时后面的要整体顺移。打包用 `cargo build --release`，再 `makensis installer\glance.nsi` 出安装包。
+
 ## 功能
 
 - **监控**：CPU、显卡、内存、网络、硬盘、主板和电池的占用、温度、功耗与风扇，温度直接从硬件传感器读取。全屏游戏运行时显示帧率、1% low 和帧时间。
