@@ -1718,6 +1718,8 @@ enum Named {
     WeatherPlace,
     /// A group of the workbench's icons, by its number: its name written in its row (see `station::desktop`).
     IconGroup(u32),
+    /// A folder the workbench maps, by its number: its name written in its row (see `station::mapped`).
+    Mapped(u32),
 }
 
 /// The calendar being subscribed to (see `Row::Subscribe`): its address as last written, its reading under way, and
@@ -1859,6 +1861,8 @@ fn sensor_of(name: &str) -> Option<(&str, &str)> {
 enum ChoosingFor {
     Recent,
     Storage,
+    /// A folder the workbench maps: another one for the folder numbered (none: a folder mapped anew).
+    Mapped(Option<u32>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1936,6 +1940,13 @@ enum Target {
     /// A group of icons' name written in its row, and its lane kept room for one row more (`true`) or less.
     IconGroupName(u32),
     IconGroupRows(u32, bool),
+    /// A folder the workbench maps (by its number): its lane moved up or taken off, the folder it shows changed, and the
+    /// row that makes another.
+    MappedName(u32),
+    MappedWhere(u32),
+    RaiseMapped(u32),
+    DropMapped(u32),
+    AddMapped,
     /// A folder whose size the storage component tells (by its path) moved up, or taken off; Windows' chooser opened, to
     /// add more.
     RaiseFolder(String),
@@ -2089,6 +2100,13 @@ enum Row {
     IconGroupEnd(u32),
     /// The row that makes another group of icons.
     AddIconGroup,
+    /// A folder mapped, in its own card (see `Row::Module` of `folder:<its number>`): what it is called, the folder it
+    /// shows, and its place among them or its end.
+    MappedName(u32),
+    MappedWhere(u32),
+    MappedEnd(u32),
+    /// The row that makes another folder mapping.
+    AddMapped,
     /// Words of their own, under the rows they are about.
     Note(&'static str),
     /// The fold of the modules few want, and how many it holds.
@@ -4094,13 +4112,19 @@ impl Ui {
                         if let Some(group) = crate::station::desktop::number_of_lane(&entry.id) {
                             rows.extend([Row::IconGroupName(group), Row::IconGroupSize(group), Row::IconGroupEnd(group)]);
                         }
+                        // (A folder mapped: what it is called, which folder it shows, and its place among them or its
+                        // end.)
+                        if let Some(folder) = crate::station::mapped::number_of_lane(&entry.id) {
+                            rows.extend([Row::MappedName(folder), Row::MappedWhere(folder), Row::MappedEnd(folder)]);
+                        }
                     }
                 }
                 if self.settings.station.recent {
                     self.recent_rows(&mut rows);
                 }
-                // (The row that makes another group of icons, after them all.)
+                // (The row that makes another group of icons, after them all; and another folder mapping.)
                 rows.push(Row::AddIconGroup);
+                rows.push(Row::AddMapped);
             }
             (Page::Ai, _) => {
                 // (No columns to choose: the component is one lane, see `view::AI_LANE`.)
@@ -4295,6 +4319,36 @@ impl Ui {
         // (Their sizes come from search's index: made now, where it is not yet.)
         crate::search::asked();
         crate::folders::put(&mut self.settings.storage_folders, chosen.into_iter().map(|path| path.display().to_string()).collect());
+        self.save();
+    }
+
+    /// `chosen` (in Windows' chooser) mapped: the folder `folder` shows anew (its lane back at it), or, where that is
+    /// none, a folder mapped anew — its lane after the last of its kind on the workbench.
+    fn map_folder(&mut self, folder: Option<u32>, chosen: Vec<std::path::PathBuf>) {
+        let Some(path) = chosen.into_iter().next() else { return };
+        let path = path.display().to_string();
+        if let Some(folder) = folder {
+            if let Some(kept) = self.settings.folder_maps.iter_mut().find(|kept| kept.id == folder) {
+                if kept.path != path {
+                    kept.path = path;
+                    crate::station::mapped::reset(folder);
+                    self.save();
+                }
+            }
+            return;
+        }
+        let id = self.settings.folder_maps.iter().map(|kept| kept.id).max().unwrap_or(0) + 1;
+        // (Called as the folder is, as Explorer names it.)
+        let name = std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{} {id}", pick(self.lang, "文件夹", "Folder")));
+        self.settings.folder_maps.push(crate::station::mapped::Map { id, name, path });
+        let lane = crate::station::mapped::lane(id);
+        let mut list: Vec<serde_json::Value> = self.settings.view["workbench"].as_array().cloned().unwrap_or_default();
+        let after = list.iter().rposition(|entry| entry["id"].as_str().is_some_and(|id| crate::station::mapped::number_of_lane(id).is_some())).map_or_else(
+            || list.iter().rposition(|entry| entry["id"].as_str().is_some_and(|id| crate::station::desktop::number_of_lane(id).is_some())).map_or(0, |at| at + 1),
+            |at| at + 1,
+        );
+        list.insert(after, serde_json::json!({ "id": lane, "on": true }));
+        self.settings.view["workbench"] = serde_json::Value::Array(list);
         self.save();
     }
 
@@ -5540,6 +5594,34 @@ impl Ui {
                 p("给图标分组：每组一条通道，各放各的", "Groups of icons, each a lane of its own"),
                 vec![(p("新建", "New group"), Target::AddIconGroup, Button::Plain)],
             ),
+            Row::MappedName(folder) => {
+                let name = crate::station::mapped::name_of(*folder, &format!("{} {folder}", pick(lang, "文件夹", "Folder")));
+                (p("名称", "Name"), name.clone(), vec![(p("改名", "Rename"), Target::MappedName(*folder), Button::Plain)])
+            }
+            Row::MappedWhere(folder) => {
+                let path = crate::station::mapped::root(*folder).map(|path| path.display().to_string()).unwrap_or_default();
+                (
+                    p("文件夹", "Folder"),
+                    path,
+                    vec![(p("换一个", "Choose another"), Target::MappedWhere(*folder), if self.choosing_folders.is_some() { Button::Quiet } else { Button::Plain })],
+                )
+            }
+            Row::MappedEnd(folder) => {
+                let first = self.settings.folder_maps.first().map(|kept| kept.id) == Some(*folder);
+                (
+                    p("这一组", "This mapping"),
+                    p("点里面的文件夹进到它里面，点“返回上一级”回来", "Press a folder in it to walk into it, “Back” to come out").to_string(),
+                    vec![
+                        (p("上移", "Move up"), Target::RaiseMapped(*folder), if first { Button::Quiet } else { Button::Plain }),
+                        (p("删除", "Remove"), Target::DropMapped(*folder), Button::Plain),
+                    ],
+                )
+            }
+            Row::AddMapped => (
+                p("文件夹映射", "A folder mapped"),
+                p("把某个文件夹里的内容列在面板上，可进入子文件夹", "Lists what a folder holds in the panel, into its folders too"),
+                vec![(p("新建映射", "Map a folder"), Target::AddMapped, if self.choosing_folders.is_some() { Button::Quiet } else { Button::Plain })],
+            ),
             Row::AddFolder => (
                 p("文件夹", "Folders"),
                 match lang {
@@ -5946,6 +6028,20 @@ impl Ui {
                 if let Some(group) = self.settings.icon_groups.iter_mut().find(|group| group.id == id) {
                     if group.name != name {
                         group.name = name;
+                        self.save();
+                    }
+                }
+                return;
+            }
+            // (A folder mapped: called what is written, unless nothing is.)
+            Named::Mapped(id) => {
+                let name = written.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if let Some(mapped) = self.settings.folder_maps.iter_mut().find(|mapped| mapped.id == id) {
+                    if mapped.name != name {
+                        mapped.name = name;
                         self.save();
                     }
                 }
@@ -6863,10 +6959,15 @@ impl Ui {
                 )),
             ),
             "apps" => (p("快捷启动", "Quick launch"), None),
-            // (A group of icons is called what the group is: renamed in its own card.)
+            // (A group of icons is called what the group is: renamed in its own card. A folder mapped, what it is called
+            // too.)
             _ if crate::station::desktop::number_of_lane(id).is_some() => {
                 let group = crate::station::desktop::number_of_lane(id).unwrap_or(0);
                 (crate::station::desktop::name_of(group, pick(lang, "图标组", "Icons")), None)
+            }
+            _ if crate::station::mapped::number_of_lane(id).is_some() => {
+                let folder = crate::station::mapped::number_of_lane(id).unwrap_or(0);
+                (crate::station::mapped::name_of(folder, pick(lang, "文件夹", "Folder")), None)
             }
             "calendar" => (p("日历", "Calendar"), None),
             "search" => (p("搜索", "Search"), None),
@@ -7085,8 +7186,10 @@ impl Ui {
             || leads_to(id).is_some()
             || !module_fields(id.trim_start_matches(WORKBENCH)).is_empty()
             || !self.items_here(id).is_empty()
-            // (A group of icons has its name, its size and its end to open onto.)
+            // (A group of icons has its name, its size and its end to open onto; a folder mapped, its name, its folder
+            // and its end.)
             || crate::station::desktop::number_of_lane(id.trim_start_matches(WORKBENCH)).is_some()
+            || crate::station::mapped::number_of_lane(id.trim_start_matches(WORKBENCH)).is_some()
             || super::view::ai::provider_of(id).is_some_and(|provider| !provider.fields.is_empty())
     }
 
@@ -7670,6 +7773,36 @@ impl Ui {
                 self.settings.view["workbench"] = serde_json::Value::Array(list);
                 self.save();
             }
+            // (A folder mapped: its name written in its row, the folder it shows chosen anew, its lane put first among its
+            // own kind, or taken away with it; and Windows' chooser for another.)
+            Target::MappedName(folder) => {
+                let name = crate::station::mapped::name_of(folder, "");
+                self.begin_naming(Named::Mapped(folder), &name, ICON_GROUP_MOST);
+            }
+            Target::MappedWhere(folder) if self.choosing_folders.is_none() => self.choose_folders(ChoosingFor::Mapped(Some(folder))),
+            Target::MappedWhere(_) => {}
+            Target::RaiseMapped(folder) => {
+                let lane = crate::station::mapped::lane(folder);
+                if let Some(list) = self.settings.view["workbench"].as_array_mut() {
+                    if let Some(at) = list.iter().position(|entry| entry["id"].as_str() == Some(lane.as_str())) {
+                        let entry = list.remove(at);
+                        let first = list.iter().position(|entry| entry["id"].as_str().is_some_and(|id| crate::station::mapped::number_of_lane(id).is_some())).unwrap_or(0);
+                        list.insert(first, entry);
+                    }
+                }
+                self.save();
+            }
+            Target::DropMapped(folder) => {
+                self.settings.folder_maps.retain(|kept| kept.id != folder);
+                crate::station::mapped::reset(folder);
+                let lane = crate::station::mapped::lane(folder);
+                if let Some(list) = self.settings.view["workbench"].as_array_mut() {
+                    list.retain(|entry| entry["id"].as_str() != Some(lane.as_str()));
+                }
+                self.save();
+            }
+            Target::AddMapped if self.choosing_folders.is_none() => self.choose_folders(ChoosingFor::Mapped(None)),
+            Target::AddMapped => {}
             Target::CheckNow => update::check_now(update::Asker::Settings),
             Target::Module(id) => {
                 let (list, bare) = self.list(&id);
@@ -8031,6 +8164,11 @@ impl Ui {
                 Row::IconGroupSize(group) => vec![Target::IconGroupRows(group, false), Target::IconGroupRows(group, true)],
                 Row::IconGroupEnd(group) => vec![Target::RaiseIconGroup(group), Target::DropIconGroup(group)],
                 Row::AddIconGroup => vec![Target::AddIconGroup],
+                // (A folder mapped, in its card: its name written there, the folder it shows, and its end.)
+                Row::MappedName(folder) => vec![Target::MappedName(folder)],
+                Row::MappedWhere(folder) => vec![Target::MappedWhere(folder)],
+                Row::MappedEnd(folder) => vec![Target::RaiseMapped(folder), Target::DropMapped(folder)],
+                Row::AddMapped => vec![Target::AddMapped],
                 Row::Folder(path) if self.module_on(STORAGE) && self.expanded.contains(STORAGE) => {
                     let first = self.settings.storage_folders.first() == Some(&path);
                     (!first).then(|| Target::RaiseFolder(path.clone())).into_iter().chain([Target::DropFolder(path)]).collect()
@@ -8894,6 +9032,7 @@ impl Ui {
             match of {
                 ChoosingFor::Recent => self.add_recent_folders(chosen),
                 ChoosingFor::Storage => self.add_folders(chosen),
+                ChoosingFor::Mapped(folder) => self.map_folder(folder, chosen),
             }
             self.next_frame = now;
         }
@@ -9966,7 +10105,72 @@ impl Ui {
                         }
                     }
                 }
-                Row::Update | Row::Version | Row::Shortcut(_) | Row::Diagnostics | Row::Guide | Row::AgentConfig | Row::MyReports | Row::Report(_) | Row::Uninstall | Row::Quit | Row::Manage(_) | Row::NetEase | Row::RecentFolder(_) | Row::AddRecentFolder | Row::NearbyFolder | Row::AddIconGroup => {
+                // A folder mapped, in its card: what it is called (written in where it is renamed), the folder it shows,
+                // and its place among them or its end.
+                Row::MappedName(folder) | Row::MappedWhere(folder) | Row::MappedEnd(folder) => {
+                    fill(frame, palette.rule, left + 1.0, y, width - 2.0, 1.0, 0.0);
+                    let cy = y + row_height / 2.0;
+                    let colors = (palette.text, palette.text2);
+                    let (words_left, right) = (left + ITEM_INSET, left + width - ROW_SIDE - CHEVRON_ROOM);
+                    let lang = self.lang;
+                    let name = crate::station::mapped::name_of(folder, &format!("{} {folder}", pick(lang, "文件夹", "Folder")));
+                    match row {
+                        // (Its name, all of the row its pen is not: a press on it writes it in.)
+                        Row::MappedName(_) => {
+                            let room = right - words_left;
+                            let target = Target::MappedName(folder);
+                            let typing = self.renaming.as_ref().is_some_and(|renaming| renaming.of == Named::Mapped(folder));
+                            if typing {
+                                self.paint_rename(frame, palette, label, words_left, cy, room - 8.0, now);
+                            } else {
+                                field_label_in(frame, colors, &name, Some(pick(lang, "点这里改名", "Click to rename")), label, hint, words_left, cy, room);
+                                if usable {
+                                    self.targets.push((Rect { x: words_left, y: cy - row_height / 2.0, w: room, h: row_height }, target));
+                                }
+                            }
+                        }
+                        // (The folder it shows, and the button that chooses another.)
+                        Row::MappedWhere(_) => {
+                            let said = crate::station::mapped::root(folder).map(|path| path.display().to_string()).unwrap_or_default();
+                            let target = Target::MappedWhere(folder);
+                            let usable = usable && self.choosing_folders.is_none();
+                            let boxed = Rect { x: right - GROUP_BUTTON, y: cy - GROUP_BUTTON / 2.0, w: GROUP_BUTTON, h: GROUP_BUTTON };
+                            let lit = usable && hovered.as_ref() == Some(&target);
+                            if lit {
+                                fill(frame, palette.hover, boxed.x, boxed.y, boxed.w, boxed.h, 6.0);
+                            }
+                            frame.icon(Icon::Folder, Point { x: boxed.x + boxed.w / 2.0, y: cy }, 14.0, if lit { palette.text } else { palette.text2 });
+                            if usable {
+                                self.targets.push((boxed, target.clone()));
+                                // (The path as well as the button, as the row is all of it the choosing.)
+                                self.targets.push((Rect { x: words_left, y: cy - row_height / 2.0, w: boxed.x - 4.0 - words_left, h: row_height }, target));
+                            }
+                            field_label_in(frame, colors, pick(lang, "文件夹", "Folder"), Some(&said), label, hint, words_left, cy, boxed.x - 4.0 - words_left);
+                        }
+                        // (Its place among them or its end.)
+                        _ => {
+                            let first = self.settings.folder_maps.first().map(|kept| kept.id) == Some(folder);
+                            let mut right = right;
+                            for (icon, target, there) in [(Icon::Close, Target::DropMapped(folder), true), (Icon::ChevronUp, Target::RaiseMapped(folder), !first)] {
+                                let boxed = Rect { x: right - GROUP_BUTTON, y: cy - GROUP_BUTTON / 2.0, w: GROUP_BUTTON, h: GROUP_BUTTON };
+                                right = boxed.x - 4.0;
+                                if !there {
+                                    continue;
+                                }
+                                let lit = usable && hovered.as_ref() == Some(&target);
+                                if lit {
+                                    fill(frame, palette.hover, boxed.x, boxed.y, boxed.w, boxed.h, 6.0);
+                                }
+                                frame.icon(icon, Point { x: boxed.x + boxed.w / 2.0, y: cy }, 14.0, if lit { palette.text } else { palette.text2 });
+                                if usable {
+                                    self.targets.push((boxed, target));
+                                }
+                            }
+                            field_label_in(frame, colors, pick(lang, "这一组", "This mapping"), Some(pick(lang, "点里面的文件夹进入，点“返回上一级”回来", "Press a folder to walk into it; “Back” comes out")), label, hint, words_left, cy, right - 4.0 - words_left);
+                        }
+                    }
+                }
+                Row::Update | Row::Version | Row::Shortcut(_) | Row::Diagnostics | Row::Guide | Row::AgentConfig | Row::MyReports | Row::Report(_) | Row::Uninstall | Row::Quit | Row::Manage(_) | Row::NetEase | Row::RecentFolder(_) | Row::AddRecentFolder | Row::NearbyFolder | Row::AddIconGroup | Row::AddMapped => {
                     let Some((name, detail, buttons)) = self.button_row(&row, now) else { continue };
                     card(frame, palette, left, y, width, row_height, palette.card);
                     let mut right = left + width - ROW_SIDE;

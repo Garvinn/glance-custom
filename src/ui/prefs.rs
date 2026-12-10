@@ -531,7 +531,7 @@ pub fn module_on_in(stored: &serde_json::Value, list: &str, id: &str) -> bool {
     let entry = stored[list].as_array().and_then(|modules| modules.iter().find(|entry| entry["id"] == id));
     match entry {
         Some(entry) => entry["on"] == true,
-        None => list == "workbench" && (WORKBENCH.contains(&id) || crate::station::desktop::number_of_lane(id).is_some()),
+        None => list == "workbench" && (WORKBENCH.contains(&id) || crate::station::desktop::number_of_lane(id).is_some() || crate::station::mapped::number_of_lane(id).is_some()),
     }
 }
 
@@ -616,11 +616,14 @@ impl Prefs {
         prefs.processes.count = prefs.processes.count.clamp(1, 30);
         prefs.music.ground = music_ground(stored);
         fit(&mut prefs.modules, known, |id| !DEFAULT_OFF.contains(&id));
-        // (The workbench's: its own lanes, and one for each group of icons, made or still kept in the view's lanes.)
+        // (The workbench's: its own lanes, one for each group of icons, and one for each folder mapped, made or still kept
+        // in the view's lanes.)
         let mut workbench: Vec<String> = WORKBENCH.map(String::from).to_vec();
         let kept = stored["workbench"].as_array().into_iter().flatten().filter_map(|entry| entry["id"].as_str().map(str::to_string));
-        for id in kept.chain(crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id))) {
-            if crate::station::desktop::number_of_lane(&id).is_some() && !workbench.contains(&id) {
+        let made: Vec<String> = crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id)).chain(crate::station::mapped::shown().iter().map(|map| crate::station::mapped::lane(map.id))).collect();
+        for id in kept.chain(made) {
+            let lane = crate::station::desktop::number_of_lane(&id).is_some() || crate::station::mapped::number_of_lane(&id).is_some();
+            if lane && !workbench.contains(&id) {
                 workbench.push(id);
             }
         }

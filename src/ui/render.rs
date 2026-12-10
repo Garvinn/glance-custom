@@ -281,6 +281,8 @@ fn content_key(picture: &Picture, scale: f32) -> u64 {
     view::tiles_drawn().hash(&mut key);
     // (An icon of a group's held and dragged: its place among them as the pointer has it.)
     crate::station::desktop::drag_stamp().hash(&mut key);
+    // (A mapped folder's lane walked into one of its folders, or back out: what it lists.)
+    crate::station::mapped::stamp().hash(&mut key);
     if let Some((small, drawn)) = picture.small {
         (small, drawn.0.to_bits(), drawn.1.to_bits()).hash(&mut key);
     }

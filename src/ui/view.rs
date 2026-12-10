@@ -16,6 +16,7 @@ use crate::reading::{DeviceKind, DeviceSample, DeviceVia, GpuLimit, ProcessSampl
 pub mod ai;
 pub mod calendar;
 pub mod folders;
+pub mod mapped;
 pub mod ports;
 pub mod naming;
 pub mod todo;
@@ -384,6 +385,13 @@ pub enum Hit {
     IconsArea(u32),
     /// While one of a group's icons is held and dragged: the place among them the pointer is at (where it would go).
     IconSlot(u32, u16),
+    /// A thing a mapped folder shows, by its number (see `station::mapped::number_of`): a press opens it, or walks into
+    /// it where it is a folder.
+    Mapped(u32, u64),
+    /// The row over what a mapped folder shows, where its lane walked into one of them: pressed, back out of it.
+    MappedBack(u32),
+    /// The room a mapped folder's rows take.
+    MappedArea(u32),
     /// A note, by its place among them (see `notes::shown`): opened beside; a new note; the menu of how they show.
     Note(u64),
     /// A note's words where they are written in where they show (a note stuck on the desktop's, by its number: see
@@ -442,7 +450,7 @@ impl Hit {
     /// Whether a press on it does something of its own (and so moves nothing): the process list and the threads'
     /// cells only scroll and show, under the wheel and the pointer.
     pub fn takes_press(self) -> bool {
-        !matches!(self, Hit::List(..) | Hit::Thread(_) | Hit::Port(_) | Hit::Station | Hit::AppsArea | Hit::IconsArea(_) | Hit::IconSlot(..) | Hit::FoldersArea | Hit::Shortened | Hit::Pictured | Hit::AppSlot(_) | Hit::Todo(TodoHit::Row(..)) | Hit::AiSlot(_) | Hit::AiPages(..) | Hit::Choice(..) | Hit::PcNamed)
+        !matches!(self, Hit::List(..) | Hit::Thread(_) | Hit::Port(_) | Hit::Station | Hit::AppsArea | Hit::IconsArea(_) | Hit::IconSlot(..) | Hit::MappedArea(_) | Hit::FoldersArea | Hit::Shortened | Hit::Pictured | Hit::AppSlot(_) | Hit::Todo(TodoHit::Row(..)) | Hit::AiSlot(_) | Hit::AiPages(..) | Hit::Choice(..) | Hit::PcNamed)
     }
 
     /// Whether it is lit as the pointer is over it, in a panel and in a widget alike: all but a list's rows and its bar,
@@ -572,6 +580,8 @@ pub enum List {
     Apps,
     /// The icons a group holds, in the room its lane gives them (see `Block::Icons`): each group scrolled by itself.
     Icons(u32),
+    /// What a mapped folder holds (see `Block::FolderMap`): each folder scrolled by itself.
+    Folder(u32),
     Notes,
     /// What the things of the station's page shown are sorted by (their row, turned across by the wheel).
     Choices,
@@ -593,17 +603,22 @@ const LISTS: usize = List::DayCard.number() + 1;
 /// How many groups of icons have a scroll of their own (a group numbered past them shares one, see `List::slot`).
 const ICON_SCROLLS: usize = 16;
 
+/// How many mapped folders have a scroll of their own (a folder numbered past them shares one, see `List::slot`).
+const FOLDER_SCROLLS: usize = 16;
+
 impl List {
-    /// Its place among the lists as the scrolls keep them: a group of icons its own, past the rest (see `ICON_SCROLLS`).
+    /// Its place among the lists as the scrolls keep them: a group of icons its own, and a mapped folder's, each past
+    /// the rest (see `ICON_SCROLLS`, `FOLDER_SCROLLS`).
     fn slot(self) -> usize {
         match self {
             List::Icons(group) => LISTS + group as usize % ICON_SCROLLS,
+            List::Folder(folder) => LISTS + ICON_SCROLLS + folder as usize % FOLDER_SCROLLS,
             _ => self.number(),
         }
     }
 
-    /// Its place among the lists told of, a group of icons with the icons' own: its place in the order they are declared
-    /// (see `slot`).
+    /// Its place among the lists told of, a group of icons and a mapped folder with the others: its place in the order
+    /// they are declared (see `slot`).
     const fn number(self) -> usize {
         match self {
             List::Processes => 0,
@@ -613,18 +628,19 @@ impl List {
             List::Recent => 4,
             List::Apps => 5,
             List::Icons(_) => 6,
-            List::Notes => 7,
-            List::Choices => 8,
-            List::Words => 9,
-            List::AiSources => 10,
-            List::Events => 11,
-            List::DayCard => 12,
+            List::Folder(_) => 7,
+            List::Notes => 8,
+            List::Choices => 9,
+            List::Words => 10,
+            List::AiSources => 11,
+            List::Events => 12,
+            List::DayCard => 13,
         }
     }
 }
 
 /// How many lists have a scroll (see `List::slot`).
-const SCROLLS: usize = LISTS + ICON_SCROLLS;
+const SCROLLS: usize = LISTS + ICON_SCROLLS + FOLDER_SCROLLS;
 
 /// Which of its pages the station's lane shows: what is on it, what was copied lately, or the files come lately, each
 /// those its filter takes.
@@ -726,7 +742,7 @@ impl Tab {
 }
 
 /// How far each list is scrolled (DIPs), and how far it is going (each frame a little nearer: see `ease`).
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scrolls {
     at: [f32; SCROLLS],
     to: [f32; SCROLLS],
@@ -736,6 +752,12 @@ pub struct Scrolls {
     shows: [u32; LISTS],
     /// The part of a notch the wheel turned the sound by, kept toward the next (see `playing::wheel_sound`).
     pub sound_wheeled: i32,
+}
+
+impl Default for Scrolls {
+    fn default() -> Self {
+        Scrolls { at: [0.0; SCROLLS], to: [0.0; SCROLLS], turning: [0.0; SCROLLS], shows: [0; LISTS], sound_wheeled: 0 }
+    }
 }
 
 impl Scrolls {
@@ -1430,6 +1452,9 @@ enum Block {
     /// A group of the workbench's icons (by the group's number), each by its name and what opens it, in `rows` rows
     /// (named, as a whole lane shows them; else one row of their pictures alone).
     Icons { group: u32, items: Vec<(String, String)>, rows: usize, named: bool },
+    /// A mapped folder's things (by the folder's number): `rows` of them in view, scrolled through past them, and
+    /// whether a row over them walks back out of the folder it walked into.
+    Mapped { folder: u32, rows: Vec<mapped::Row>, visible: usize, back: bool },
     /// The files come lately, as `page` has them, the newest first (those come together as one: see
     /// `station::recent::listed`; a list under the day each came), in room `tall` high, scrolled through past it, and
     /// `nowhere`: where none can come (see `station::recent::nowhere`).
@@ -3736,6 +3761,7 @@ impl Block {
             Block::Shelf { tall, .. } | Block::Copies { tall, .. } | Block::Recent { tall, .. } | Block::Notes { tall, .. } => SHELF_GAP + tall,
             Block::Apps { rows, named, .. } => SHELF_GAP + apps_tall(*rows, *named),
             Block::Icons { rows, named, .. } => SHELF_GAP + apps_tall(*rows, *named),
+            Block::Mapped { visible, back, .. } => *visible as f32 * mapped::ROW + if *back { mapped::ROW } else { 0.0 },
         }
     }
 }
@@ -3790,6 +3816,10 @@ impl Hash for Block {
             // (The desktop's icons' pictures are looked up as quick launch's are: drawn again as those come.)
             Block::Icons { items, rows, named, .. } => {
                 (items, rows, named).hash(state);
+                crate::station::thumbs::changes().hash(state);
+            }
+            Block::Mapped { folder, rows, visible, back } => {
+                (folder, rows, visible, back).hash(state);
                 crate::station::thumbs::changes().hash(state);
             }
             // (A station's pages: the devices nearby drawn at their foot as something is dragged too, see `paint_strip`.)
@@ -5165,6 +5195,10 @@ fn lane(scene: &Scene, id: &str, detail: Detail) -> Option<Vec<Block>> {
             let group = crate::station::desktop::number_of_lane(id)?;
             icons_lane(group, full, scene.theme, lang)
         }
+        id if id.starts_with(crate::station::mapped::LANE) => {
+            let folder = crate::station::mapped::number_of_lane(id)?;
+            mapped::lane(folder, full, scene)
+        }
         "notes" => notes_lane(full, lang),
         "todo" => todo::todo_lane(full, lang),
         "calendar" => calendar::calendar_lane(full, prefs, lang),
@@ -5798,6 +5832,7 @@ fn paint_lane(frame: &dyn Canvas, scene: &Scene, lane: &Lane, area: Rect, (grow,
             Block::Ai(_) => "ai",
             Block::Folders { .. } => "folders",
             Block::Folder(_) => "folder",
+            Block::Mapped { .. } => "mapped",
             Block::Ports { .. } => "ports",
             Block::PortCard(_) => "port card",
             Block::Across(_) => "across",
@@ -5856,6 +5891,7 @@ fn paint_lane(frame: &dyn Canvas, scene: &Scene, lane: &Lane, area: Rect, (grow,
             (Block::Ai(block), Pass::Content) => ai::paint(frame, scene, ink, block, (left, y, width), &part, hits),
             (Block::Folders { rows, divided, over }, Pass::Content) => folders::paint(frame, scene, (left, y, width), area, rows, (*divided, *over), hits),
             (Block::Folder(card), Pass::Content) => card.paint(frame, scene, ink, (left, y, width)),
+            (Block::Mapped { folder, rows, visible, back }, Pass::Content) => mapped::paint(frame, scene, (left, y, width), *folder, rows, *visible, *back, hits),
             (Block::Ports { rows, visible }, Pass::Content) => ports::paint(frame, scene, (left, y, width), rows, *visible, hits),
             (Block::PortCard(card), Pass::Content) => card.paint(frame, scene, (left, y, width)),
             (Block::Head { title, device, .. }, Pass::Content) if lane.id == "notes" => {

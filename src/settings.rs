@@ -1001,6 +1001,9 @@ pub struct Settings {
     /// The desktop's icons, in groups, each group a lane of the workbench of its own (see `station::desktop`).
     #[serde(default)]
     pub icon_groups: Vec<crate::station::desktop::Group>,
+    /// The folders the workbench maps, each a lane of its own (see `station::mapped`).
+    #[serde(default)]
+    pub folder_maps: Vec<crate::station::mapped::Map>,
     /// The notes' folder, where another than `Documents\Glance 便签` was chosen (see `notes`).
     #[serde(default)]
     pub notes_folder: Option<PathBuf>,
@@ -1279,6 +1282,7 @@ impl Default for Settings {
             apps: Vec::new(),
             apps_named: false,
             icon_groups: Vec::new(),
+            folder_maps: Vec::new(),
             notes_folder: None,
             notes_view: NotesView::Deck,
             notes_source: false,

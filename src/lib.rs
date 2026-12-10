@@ -281,6 +281,7 @@ impl App {
             station::run::ask(station::run::Ask::Settings);
             station::apps::follow(&held.apps, held.apps_named);
             station::desktop::follow(&held.icon_groups);
+            station::mapped::follow(&held.folder_maps);
             notes::follow_settings(&held);
             station::recent::follow_settings(&held);
             folders::follow(&held.storage_folders);

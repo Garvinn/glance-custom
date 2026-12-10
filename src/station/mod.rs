@@ -10,6 +10,7 @@ pub mod drop;
 pub mod found;
 pub mod folder;
 pub mod keep;
+pub mod mapped;
 pub mod recent;
 pub mod run;
 pub mod select;
@@ -192,6 +193,20 @@ pub fn pressed(hit: crate::ui::view::Hit) -> bool {
             if let Some(icon) = desktop::shown().iter().flat_map(|group| group.icons.clone()).find(|icon| desktop::number_of(&icon.target) == number) {
                 run::ask(run::Ask::Launch(icon.target));
             }
+        }
+        // A file or folder in a folder the workbench maps: a folder walked into (the lane shows what is in it), a
+        // folder walked into a step back, a file opened as Explorer opens it.
+        Hit::Mapped(folder, number) => {
+            if let Some(entry) = mapped::numbered(folder, number) {
+                if entry.folder {
+                    mapped::enter(folder, &entry.path);
+                } else {
+                    run::ask(run::Ask::Files(vec![std::path::PathBuf::from(entry.path)], run::FilesAct::Open));
+                }
+            }
+        }
+        Hit::MappedBack(folder) => {
+            mapped::up(folder);
         }
         // The place in a group where more icons are added: Windows' chooser, then they are in it.
         Hit::AddIcons(group) => {

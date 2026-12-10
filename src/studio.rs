@@ -785,6 +785,12 @@ pub fn pretend_workbench(lang: Lang, props: &Path) -> Result<(), String> {
             ],
         },
     ]);
+    // A folder mapped: the props folder itself, its folder and its files listed.
+    crate::station::mapped::pretend(vec![crate::station::mapped::Map {
+        id: 1,
+        name: if zh { "项目资料".into() } else { "Project files".into() },
+        path: props.display().to_string(),
+    }]);
     crate::station::apps::pretend(vec![
         app(r"C:\Windows\explorer.exe", if zh { "文件资源管理器" } else { "File Explorer" }),
         app(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
@@ -988,9 +994,10 @@ fn film(gfx: &Gfx, script: &Script, shot: &Shot, info: &StaticInfo, desktop: &cr
         // (Its lanes of icons, one for each group the workbench was given.)
         known.extend(crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id)));
         pretend_workbench(lang, &folder.join("props"))?;
-        // (What the workbench just pretended, its groups among them.)
+        // (What the workbench just pretended, its groups of icons and its folders mapped among them.)
         known.retain(|id| crate::station::desktop::number_of_lane(id).is_none());
         known.extend(crate::station::desktop::shown().iter().map(|group| crate::station::desktop::lane(group.id)));
+        known.extend(crate::station::mapped::shown().iter().map(|map| crate::station::mapped::lane(map.id)));
     }
     let tab = match shot.tab.as_deref() {
         Some("copies") => crate::ui::view::Tab::Copies(Default::default()),
