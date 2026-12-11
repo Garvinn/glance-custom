@@ -58,6 +58,9 @@ pub fn shown() -> Arc<Vec<Map>> {
 
 /// The folders the settings have now (see `App::change`).
 pub fn follow(maps: &[Map]) {
+    // (Told once, as Glance starts: what it read, so a workbench drawn empty can be told from one kept so.)
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| crate::journal::note(format_args!("workbench: {} folders mapped", maps.len())));
     *SHOWN.lock().unwrap() = Some(Arc::new(maps.to_vec()));
     stamp();
 }

@@ -711,6 +711,11 @@ pub fn run() {
     let _ = APP.set(App { controller: controller.clone(), settings: Mutex::new(settings), config });
     if new_gpus {
         app().change(|settings| settings.gpu_slots = gpu_slots);
+    } else {
+        // (What is held of the settings as they were kept reaches what reads them now — the workbench's groups of icons
+        // and folders mapped among them, the notes, the station — before anything draws. Done as a change that changes
+        // nothing: the same path `change` takes, which nothing had taken yet at a start where no GPU was new.)
+        app().change(|_| {});
     }
     // The lanes of AI sources found here first, turned on.
     let _ = app().follow_ai_found();

@@ -58,6 +58,12 @@ pub fn shown() -> Arc<Vec<Group>> {
 
 /// The groups the settings have now (see `App::change`).
 pub fn follow(groups: &[Group]) {
+    // (Told once, as Glance starts: what it read, so a workbench drawn empty can be told from one kept so.)
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| {
+        let icons: usize = groups.iter().map(|group| group.icons.len()).sum();
+        crate::journal::note(format_args!("workbench: {} groups of icons, {icons} icons", groups.len()));
+    });
     *SHOWN.lock().unwrap() = Some(Arc::new(groups.to_vec()));
 }
 
